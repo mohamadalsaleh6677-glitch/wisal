@@ -451,10 +451,35 @@ function $(s,r){return (r||document).querySelector(s)}
 function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 var toastT;
-function shareWisal(t){var url=location.href;
- if(navigator.share){navigator.share({title:'وصال',text:t||'تعال شوف وصال',url:url}).catch(function(){})}
- else if(navigator.clipboard){navigator.clipboard.writeText(url).then(function(){toast('اننسخ الرابط ✔')})}
- else toast(url)}
+function shareWisal(t,media){
+ var sheet=document.createElement('div');
+ sheet.style.cssText='position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.6);display:flex;align-items:flex-end';
+ sheet.innerHTML='<div style="background:#1c0f16;width:100%;max-height:70%;overflow:auto;border-radius:20px 20px 0 0;padding:18px">'
+ +'<b style="color:#fff">أرسل لأصحابك في وصال</b><div id="shList" style="margin-top:12px;color:#fff">جاري التحميل...</div>'
+ +'<button id="shOut" style="width:100%;margin-top:14px;padding:13px;border:0;border-radius:14px;background:linear-gradient(90deg,#ff7a18,#e91e63);color:#fff;font-weight:700">مشاركة خارج التطبيق</button>'
+ +'<button id="shClose" style="width:100%;margin-top:8px;padding:12px;border:0;border-radius:14px;background:#331622;color:#fff">إلغاء</button></div>';
+ document.body.appendChild(sheet);
+ sheet.querySelector('#shClose').onclick=function(){sheet.remove()};
+ sheet.onclick=function(e){if(e.target===sheet)sheet.remove()};
+ sheet.querySelector('#shOut').onclick=function(){var url=location.href;
+  if(navigator.share)navigator.share({title:'وصال',text:t||'تعال شوف وصال',url:url}).catch(function(){});
+  else if(navigator.clipboard)navigator.clipboard.writeText(url).then(function(){toast('اننسخ الرابط ✔')});};
+ fetch('/api/search?q=').then(function(r){return r.json()}).then(function(users){
+  var list=sheet.querySelector('#shList');
+  users=users.filter(function(u){return u.username!==ME.u});
+  list.innerHTML=users.length?'':'ما في مستخدمين بعد';
+  users.forEach(function(u){
+   var b=document.createElement('button');
+   b.textContent='إرسال إلى '+u.username;
+   b.style.cssText='display:block;width:100%;text-align:right;margin:6px 0;padding:13px;border:0;border-radius:14px;background:#331622;color:#fff';
+   b.onclick=function(){
+    var fd=new FormData();fd.append('to_id',u.id);
+    fd.append('body','شوف هذا الريلز في وصال 🎬 '+(media?location.origin+media:location.href));
+    fetch('/api/messages',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd})
+    .then(function(r){if(!r.ok)throw 0;toast('انرسل إلى '+u.username+' ✔');sheet.remove()})
+    .catch(function(){toast('ما انرسل، سجل دخولك أول')});};
+   list.appendChild(b);});
+ }).catch(function(){sheet.querySelector('#shList').textContent='ما قدرنا نجيب المستخدمين'});}
 function toast(m){var t=$('#toast');t.textContent=m;t.classList.add('go');clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('go')},2200)}
 
 /* ================= data ================= */
@@ -682,7 +707,7 @@ function buildReels(){
       if(b){var act=b.dataset.ract;
         if(act==='like'){state.liked[id]=!state.liked[id];b.classList.toggle('liked',!!state.liked[id])}
         else if(act==='comment')openComments(id);
-        else if(act==='share')shareWisal();
+        else if(act==='share')shareWisal(null,CLIPS[i]);
         else if(act==='save'){state.saved[id]=!state.saved[id];b.classList.toggle('saved',!!state.saved[id]);
           toast(state.saved[id]?'انحفظ الريلز':'انشال من المحفوظة')}
         return;
