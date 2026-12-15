@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: wisal-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wisal-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+databases:
+  - name: wisal-db
+    plan: free
