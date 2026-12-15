@@ -1,18 +1,65 @@
 <!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>وصال</title><style>body{margin:0;font-family:system-ui;background:#160a10;color:#fff}header{padding:16px;text-align:center;background:linear-gradient(135deg,#3b0f1e,#ff7a18)}main{max-width:560px;margin:auto;padding:16px}input,button{width:100%;padding:12px;margin:6px 0;border-radius:12px;border:0;box-sizing:border-box}button{background:#ff7a18;color:#fff;font-weight:700}.card{background:#241118;border-radius:16px;padding:14px;margin:12px 0}video,img{width:100%;border-radius:12px}</style>
+<title>وصال</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#160a10;color:#fff;padding-bottom:76px}
+header{padding:18px;text-align:center;background:linear-gradient(135deg,#3b0f1e,#ff7a18)}h1{margin:0}
+main{max-width:560px;margin:auto;padding:14px}input,button{width:100%;padding:12px;margin:6px 0;border-radius:12px;border:0}
+button{background:#ff7a18;color:#fff;font-weight:700;cursor:pointer}.ghost{background:#2a1620}
+.card{background:#241118;border-radius:16px;padding:14px;margin:12px 0}video,img{width:100%;border-radius:12px;max-height:75vh;object-fit:cover}
+.row{display:flex;gap:8px}.row button{flex:1}nav{position:fixed;bottom:0;left:0;right:0;background:#1d0d14;display:flex;padding:8px;gap:6px}
+nav button{flex:1;background:transparent;font-size:15px}nav button.on{color:#ff9a3d}.reel{height:calc(100vh - 150px);scroll-snap-align:start;position:relative}
+.reel video{height:100%}.cap{position:absolute;bottom:14px;right:14px;text-shadow:0 1px 6px #000}
+</style>
 <header><h1>وصال</h1><p>تطبيق أبو عبيدة وأبو حمد الشرقية</p></header><main>
-<div id="auth"><input id="u" placeholder="اسم المستخدم"><input id="p" type="password" placeholder="كلمة المرور">
-<button onclick="go('login')">دخول</button><button onclick="go('register')">حساب جديد</button><button onclick="founder()">دخول المؤسس wasal01 بدون كلمة مرور</button></div>
-<div id="app" hidden><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*">
-<button onclick="post()">نشر</button><button onclick="logout()">خروج</button><div id="feed"></div></div></main>
+<section id="auth"><input id="u" placeholder="اسم المستخدم"><input id="p" type="password" placeholder="كلمة المرور">
+<button onclick="go('login')">دخول</button><button onclick="go('register')">حساب جديد</button>
+<button onclick="founder()">دخول المؤسس wasal01 بدون كلمة مرور</button></section>
+<section id="app" hidden>
+<div id="view-home"><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*">
+<button onclick="post()">نشر</button><div id="feed"></div></div>
+<div id="view-reels" hidden><div id="reels"></div></div>
+<div id="view-search" hidden><input id="q" placeholder="ابحث عن مستخدم"><button onclick="search()">بحث</button><div id="results"></div></div>
+<div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
+</section></main>
+<nav id="nav" hidden>
+<button class="on" onclick="tab('home',this)">الرئيسية</button>
+<button onclick="tab('reels',this)">ريلز</button>
+<button onclick="tab('search',this)">بحث</button>
+<button onclick="tab('profile',this)">حسابي</button></nav>
 <script>
-let token=localStorage.token||'';
-async function go(m){let r=await fetch('/api/auth/'+m,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});let d=await r.json();if(d.token){token=d.token;localStorage.token=token;show()}else alert(d.error||'خطأ')}
-async function founder(){let r=await fetch('/api/auth/founder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'wasal01'})});let d=await r.json();if(d.token){token=d.token;localStorage.token=token;show()}}
+let token=localStorage.token||'',me=null;
+const H=()=>({Authorization:'Bearer '+token});
+async function go(m){let r=await fetch('/api/auth/'+m,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});let d=await r.json();if(d.token){token=d.token;localStorage.token=token;me=d.user;show()}else alert(d.error||'خطأ')}
+async function founder(){let r=await fetch('/api/auth/founder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'wasal01'})});let d=await r.json();if(d.token){token=d.token;localStorage.token=token;me=d.user;show()}}
 function logout(){localStorage.removeItem('token');location.reload()}
-async function show(){auth.hidden=true;app.hidden=false;load()}
-async function load(){let posts=await(await fetch('/api/posts?limit=50')).json();feed.innerHTML=posts.map(x=>`<div class="card"><b>@${x.username}</b><p>${x.caption||''}</p>${x.media_path?(x.kind==='reel'||x.kind==='video'?`<video src="${x.media_path}" controls playsinline loop></video>`:`<img src="${x.media_path}">`):''}<button onclick="like('${x.id}')">إعجاب ${x.likes||0}</button></div>`).join('')||'<p>لا منشورات بعد</p>'}
-async function like(id){await fetch('/api/posts/'+id+'/like',{method:'POST',headers:{Authorization:'Bearer '+token}});load()}
-async function post(){let f=new FormData();f.append('caption',cap.value);if(file.files[0])f.append('media',file.files[0]);await fetch('/api/posts',{method:'POST',headers:{Authorization:'Bearer '+token},body:f});load()}
+async function show(){auth.hidden=true;app.hidden=false;nav.hidden=false;
+ if(!me)me=await(await fetch('/api/me',{headers:H()})).json();load();loadReels();loadProfile()}
+function tab(name,btn){['home','reels','search','profile'].forEach(x=>document.getElementById('view-'+x).hidden=x!==name);
+ document.querySelectorAll('nav button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
+ document.querySelectorAll('video').forEach(v=>v.pause());
+ if(name==='reels'){let v=document.querySelector('#reels video');if(v)v.play().catch(()=>{})}}
+const media=x=>x.media_path?((x.kind==='reel'||x.kind==='video')?`<video src="${x.media_path}" controls playsinline loop preload="metadata"></video>`:`<img src="${x.media_path}">`):'';
+async function load(){let posts=await(await fetch('/api/posts?limit=50')).json();
+ feed.innerHTML=posts.map(x=>`<div class="card"><b>@${x.username}</b><p>${x.caption||''}</p>${media(x)}
+ <div class="row"><button onclick="like('${x.id}')">إعجاب ${x.likes||0}</button>
+ <button class="ghost" onclick="comment('${x.id}')">تعليق ${x.comments||0}</button>
+ <button class="ghost" onclick="save('${x.id}')">حفظ</button></div><div id="c-${x.id}"></div></div>`).join('')||'<p>لا منشورات بعد</p>'}
+async function loadReels(){let posts=await(await fetch('/api/posts?kind=reel&limit=50')).json();
+ reels.innerHTML=posts.length?posts.map(x=>`<div class="reel"><video src="${x.media_path}" loop playsinline preload="metadata"></video><div class="cap"><b>@${x.username}</b><p>${x.caption||''}</p><button onclick="like('${x.id}')">إعجاب ${x.likes||0}</button></div></div>`).join(''):'<p>لا ريلزات بعد، انشر أول ريل من الرئيسية</p>';
+ let io=new IntersectionObserver(es=>es.forEach(e=>{let v=e.target.querySelector('video');if(!v)return;e.isIntersecting?v.play().catch(()=>{}):v.pause()}),{threshold:.6});
+ document.querySelectorAll('.reel').forEach(r=>io.observe(r))}
+async function like(id){await fetch('/api/posts/'+id+'/like',{method:'POST',headers:H()});load()}
+async function save(id){await fetch('/api/posts/'+id+'/save',{method:'POST',headers:H()});alert('انحفظ')}
+async function comment(id){let box=document.getElementById('c-'+id);
+ let cs=await(await fetch('/api/posts/'+id+'/comments')).json();
+ box.innerHTML=cs.map(c=>`<p><b>@${c.username}</b> ${c.body}</p>`).join('')+`<input id="ci-${id}" placeholder="اكتب تعليقاً"><button onclick="sendComment('${id}')">إرسال</button>`}
+async function sendComment(id){await fetch('/api/posts/'+id+'/comments',{method:'POST',headers:{...H(),'Content-Type':'application/json'},body:JSON.stringify({body:document.getElementById('ci-'+id).value})});comment(id)}
+async function post(){let f=new FormData();f.append('caption',cap.value);
+ if(file.files[0]){f.append('media',file.files[0]);f.append('kind',file.files[0].type.startsWith('video')?'reel':'photo')}
+ await fetch('/api/posts',{method:'POST',headers:H(),body:f});cap.value='';load();loadReels();loadProfile()}
+async function search(){let us=await(await fetch('/api/search?q='+encodeURIComponent(q.value))).json();
+ results.innerHTML=us.map(x=>`<div class="card"><b>@${x.username}</b> ${x.display_name||''}<button onclick="follow(${x.id})">متابعة</button></div>`).join('')||'<p>لا نتائج</p>'}
+async function follow(id){await fetch('/api/users/'+id+'/follow',{method:'POST',headers:H()});alert('تتابع الآن')}
+async function loadProfile(){if(!me)return;let x=await(await fetch('/api/users/'+me.username)).json();
+ profile.innerHTML=`<div class="card"><h2>@${x.username}</h2><p>${x.display_name||''}</p><p>${x.bio||''}</p><div class="row"><button class="ghost">منشورات ${x.posts}</button><button class="ghost">متابعون ${x.followers}</button><button class="ghost">يتابع ${x.following}</button></div></div>`}
 if(token)show();
 </script></html>
