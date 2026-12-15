@@ -548,28 +548,38 @@ function lazyVid(src,attrs){var p=posterOf(src);return '<video data-src="'+src+'
 function watchLazy(root){$$('video[data-src]',root).forEach(function(v){lazyIO.observe(v)})}
 
 /* ================= stories ================= */
-var storyIdx=[1,2,3,4,5,6,0], storySeen={};
+var REAL_STORIES=[],storySeen={};
+function timeAgo(d){var m=Math.max(0,Math.floor((Date.now()-new Date(d))/60000));
+ if(m<1)return 'الآن';if(m<60)return 'قبل '+m+' دقيقة';
+ var h=Math.floor(m/60);return 'قبل '+h+(h===1?' ساعة':' ساعات')}
 function renderStories(){
-  var h='<button class="story" id="myStory"><span class="ring'+(storySeen[0]?' seen':'')+'"><span class="in">'+lazyVid(CLIPS[0],'muted')+'</span></span><span>قصتك</span></button>';
-  storyIdx.slice(0,6).forEach(function(ui,k){
-    var u=USERS[ui];
-    h+='<button class="story" data-story="'+k+'"><span class="ring'+(storySeen[ui]?' seen':'')+'"><span class="in">'+lazyVid(CLIPS[(k*5+3)%42],'muted')+'</span></span><span>'+esc(u.u)+'</span></button>';
+  var h='<button class="story" id="myStory"><span class="ring"><span class="in"><span style="display:flex;align-items:center;justify-content:center;height:100%;font-size:28px;color:#fff">+</span></span></span><span>قصتك</span></button>';
+  REAL_STORIES.forEach(function(st,k){
+    h+='<button class="story" data-story="'+k+'"><span class="ring'+(st.viewed_by_me?' seen':'')+'"><span class="in">'
+      +(/\.(mp4|mov|webm)$/i.test(st.media_path)?lazyVid(st.media_path,'muted')
+        :'<img src="'+st.media_path+'" style="width:100%;height:100%;object-fit:cover">')
+      +'</span></span><span>'+esc(st.username)+'</span></button>';
   });
   $('#stories').innerHTML=h;watchLazy($('#stories'));
-  $('#myStory').onclick=function(){openStory(6)};
+  $('#myStory').onclick=function(){pubKind='story';openOv('ov-create');
+    $('#kindStory').style.opacity=1;$('#kindPost').style.opacity=.55;};
   $$('#stories [data-story]').forEach(function(b){b.onclick=function(){openStory(+b.dataset.story)}});
 }
+function loadStories(){api('/api/stories').then(function(r){return r.json()})
+ .then(function(rows){REAL_STORIES=Array.isArray(rows)?rows:[];renderStories()})
+ .catch(function(){renderStories()});}
 var sPos=0,sTimer=null;
-function openStory(pos){
-  sPos=pos;$('#storyView').classList.add('on');showStory();
-}
+function openStory(pos){sPos=pos;$('#storyView').classList.add('on');showStory();}
 function showStory(){
-  var ui=storyIdx[sPos],u=USERS[ui];storySeen[ui]=1;
-  var v=$('#storyMedia');v.poster=posterOf(CLIPS[(sPos*5+3)%42]);v.src=CLIPS[(sPos*5+3)%42];v.currentTime=0;v.play().catch(function(){});
-  var av=$('#sAv');av.style.background=u.c;av.textContent=u.l;
-  $('#sName').textContent=u.u;$('#sTime').textContent=(sPos+1)+' س';
-  $('#sReplyIn').placeholder='رد على '+u.u+'…';
-  $('#sProg').innerHTML=storyIdx.map(function(_,k){return '<i><b style="width:'+(k<sPos?100:0)+'%"></b></i>'}).join('');
+  var st=REAL_STORIES[sPos];if(!st){$('#storyView').classList.remove('on');return}
+  api('/api/stories/'+st.id+'/view','POST').catch(function(){});
+  var v=$('#storyMedia');
+  if(/\.(mp4|mov|webm)$/i.test(st.media_path)){v.style.display='';v.src=st.media_path;v.currentTime=0;v.play().catch(function(){})}
+  else{v.pause();v.removeAttribute('src');v.poster=st.media_path}
+  var av=$('#sAv');av.textContent=(st.username||'و')[0];
+  $('#sName').textContent=st.username;$('#sTime').textContent=timeAgo(st.created_at);
+  $('#sReplyIn').placeholder='رد على '+st.username+'…';
+  $('#sProg').innerHTML=REAL_STORIES.map(function(_,k){return '<i><b style="width:'+(k<sPos?100:0)+'%"></b></i>'}).join('');
   var bar=$$('#sProg b')[sPos];var t0=Date.now();
   clearInterval(sTimer);
   sTimer=setInterval(function(){var p=(Date.now()-t0)/6000*100;if(bar)bar.style.width=Math.min(p,100)+'%';
@@ -578,7 +588,7 @@ function showStory(){
 function nextStory(d){
   var n=sPos+d;
   if(n<0){showStory();return}
-  if(n>=storyIdx.length){closeStory();return}
+  if(n>=REAL_STORIES.length){closeStory();return}
   sPos=n;showStory();
 }
 function closeStory(){clearInterval(sTimer);var v=$('#storyMedia');v.pause();v.removeAttribute('src');v.load();
@@ -1064,8 +1074,8 @@ fetch('/api/posts?limit=200').then(function(r){return r.json()}).then(function(p
  ps.forEach(function(p){var m=/^v(\d+)$/.exec(p.id);if(m)CLIPS[+m[1]-1]=p.media_path;
   var q=/^ph(\d+)$/.exec(p.id);if(q)PHOTOS[+q[1]-1]=p.media_path;});
  FEED.forEach(function(p,f){p.img=PHOTOS[f];p.src=CLIPS[f]});
- renderStories();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();
-}).catch(function(){renderStories();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();});
+ loadStories();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();
+}).catch(function(){loadStories();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();});
 </script>
 </body>
 </html>
