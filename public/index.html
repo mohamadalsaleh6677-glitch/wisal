@@ -327,8 +327,8 @@ img,video{display:block}
         <div class="ring"><div class="in"><div class="av" id="profAv" style="background:var(--grad)">و</div></div></div>
         <div class="stats">
           <div><b id="stPosts">42</b><span>منشور</span></div>
-          <div><b>1,284</b><span>متابِع</span></div>
-          <div><b>186</b><span>يتابع</span></div>
+          <div><b id="stFollowers">1,284</b><span>متابِع</span></div>
+          <div><b id="stFollowing">186</b><span>يتابع</span></div>
         </div>
       </div>
       <div class="bio"><b id="profName">أبو تيم</b> <span style="color:#ff7a18" title="حساب رسمي">✔</span><br><span id="profBio">منشئ تطبيق وصال · الحساب الرسمي ✔<br>حائل 📍 | أصوّر على طبيعتي، بدون فلاتر</span></div>
@@ -454,6 +454,13 @@ function $(s,r){return (r||document).querySelector(s)}
 function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 var toastT;
+function applyProfile(u){
+ if(u==='wasal01'){$('#profName').textContent='أبو تيم';
+  $('#profBio').innerHTML='منشئ تطبيق وصال · الحساب الرسمي ✔<br>حائل 📍 | أصوّر على طبيعتي، بدون فلاتر';
+  $('#stPosts').textContent='42';$('#stFollowers').textContent='1,284';$('#stFollowing').textContent='186';}
+ else{$('#profName').textContent=u;$('#profBio').textContent='حساب جديد في وصال ✨';
+  $('#stPosts').textContent=state.myPosts.length;$('#stFollowers').textContent='0';$('#stFollowing').textContent='0';}
+ $('#profUname').textContent=u+(u==='wasal01'?' ✔':'');$('#msgsTitle').textContent=u;}
 function shareWisal(t,media){
  var sheet=document.createElement('div');
  sheet.style.cssText='position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.6);display:flex;align-items:flex-end';
@@ -770,11 +777,12 @@ function renderProfGrid(){
         +(p.img?'<img src="'+p.img+'" alt="" style="width:100%;height:100%;object-fit:cover">':lazyVid(p.src,'muted'))
         +'<span class="rc">'+IC.reels+'</span></button>';
     }).join('');
-    g.innerHTML=mine+CLIPS.map(function(_,i){return cellHTML(i)}).join('');
+    g.innerHTML=mine+(ME.u==='wasal01'?CLIPS.map(function(_,i){return cellHTML(i)}).join(''):'');
+    if(!g.innerHTML){empty.innerHTML='<b>حسابك جديد ✨</b>انشر أول منشور لك من زر +';empty.style.display='block'}
     $$('#profGrid [data-mine]').forEach(function(c){c.onclick=function(){go('home');window.scrollTo(0,0)}});
   }
   watchLazy(g);bindCells(g);
-  $('#stPosts').textContent=42+state.myPosts.length;
+  $('#stPosts').textContent=(ME.u==='wasal01'?42:0)+state.myPosts.length;
 }
 $$('.ptabs button').forEach(function(b){b.onclick=function(){
   ptab=b.dataset.ptab;
@@ -1019,9 +1027,8 @@ $('#liGo').onclick=function(){
   .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'خطأ بالدخول');return d})})
   .then(function(d){
     localStorage.setItem('wisal_token',d.token);localStorage.setItem('wisal_user',u);ME.u=u;
-    if(u==='wasal01'){$('#profName').textContent='أبو تيم'}
-    else if(signup&&$('#liName').value.trim()){$('#profName').textContent=$('#liName').value.trim()}
-    $('#profUname').textContent=u+(u==='wasal01'?' ✔':'');$('#msgsTitle').textContent=u;
+    applyProfile(u);
+    if(u!=='wasal01'&&signup&&$('#liName').value.trim()){$('#profName').textContent=$('#liName').value.trim()}
     $('#login').classList.add('off');document.body.classList.remove('locked');
     toast('هلا فيك في وصال 👋');go('home');
   }).catch(function(e){toast(e.message||'ما قدرنا ندخلك، تأكد من البيانات')})
@@ -1031,7 +1038,7 @@ $('#liPass').addEventListener('keydown',function(e){if(e.key==='Enter')$('#liGo'
 
 /* restore session */
 (function(){var t=localStorage.getItem('wisal_token'),u=localStorage.getItem('wisal_user');
- if(t&&u){ME.u=u;$('#profUname').textContent=u+(u==='wasal01'?' ✔':'');$('#msgsTitle').textContent=u;
+ if(t&&u){ME.u=u;applyProfile(u);
   $('#login').classList.add('off');document.body.classList.remove('locked');}})();
 /* init */
 fetch('/api/posts?limit=200').then(function(r){return r.json()}).then(function(ps){
