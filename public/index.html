@@ -6,7 +6,7 @@ main{max-width:560px;margin:auto;padding:14px}input,button{width:100%;padding:12
 button{background:#ff7a18;color:#fff;font-weight:700;cursor:pointer}.ghost{background:#2a1620}
 .card{background:linear-gradient(160deg,#2b1219,#1d0d14);border:1px solid #3d1a24;border-radius:24px;padding:14px;margin:14px 0}video,img{width:100%;border-radius:12px;max-height:75vh;object-fit:cover}
 .row{display:flex;gap:8px}.row button{flex:1}nav{position:fixed;bottom:14px;left:14px;right:14px;max-width:520px;margin:auto;background:rgba(40,18,24,.92);backdrop-filter:blur(14px);border-radius:999px;display:flex;padding:8px;gap:6px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
-nav button{flex:1;background:transparent;font-size:15px}nav button.on{color:#ff9a3d}.reel{height:calc(100vh - 150px);scroll-snap-align:start;position:relative}
+nav button{flex:1;background:transparent;font-size:24px;padding:8px}nav button.on{color:#ff9a3d}.reel{height:calc(100vh - 150px);scroll-snap-align:start;position:relative}
 .reel video{height:100%}.cap{position:absolute;bottom:14px;right:14px;text-shadow:0 1px 6px #000}
 </style>
 <header style="display:flex;justify-content:space-between;align-items:center"><button class="ghost" style="width:auto" onclick="tab('notifications',this)">🔔</button><div><h1>وصال</h1><p>تطبيق أبو عبيدة وأبو حمد الشرقية</p></div><button class="ghost" style="width:auto" onclick="tab('chats',this)">✉️</button></header><main>
@@ -21,10 +21,11 @@ nav button{flex:1;background:transparent;font-size:15px}nav button.on{color:#ff9
 <div id="view-chats" hidden><div class="card"><h3>المحادثات</h3><p>ابدأ محادثة من البحث عن مستخدم</p><div id="chatlist"></div></div></div><div id="view-notifications" hidden><div id="notifs"></div></div><div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
 </section></main>
 <nav id="nav" hidden>
-<button class="on" onclick="tab('home',this)">الرئيسية</button>
-<button onclick="tab('reels',this)">ريلز</button>
-<button onclick="tab('search',this)">بحث</button>
-<button onclick="tab('chats',this)">رسائل</button><button onclick="tab('notifications',this)">إشعارات</button><button onclick="tab('profile',this)">حسابي</button></nav>
+<button class="on" onclick="tab('home',this)">⌂</button>
+<button onclick="tab('search',this)">⌕</button>
+<button onclick="tab('home',this);cap.focus()" style="background:#fff;color:#160a10;border-radius:50%;width:44px;height:44px;flex:none">＋</button>
+<button onclick="tab('reels',this)">▷</button>
+<button onclick="tab('profile',this)">◉</button></nav>
 <script>
 let token=localStorage.token||'',me=null;
 const H=()=>({Authorization:'Bearer '+token});
