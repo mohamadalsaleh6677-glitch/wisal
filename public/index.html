@@ -14,8 +14,7 @@ nav button{flex:1;background:transparent;font-size:24px;padding:8px}nav button.o
 <button onclick="go('login')">دخول</button><button onclick="go('register')">حساب جديد</button>
 <button onclick="founder()">دخول المؤسس wasal01 بدون كلمة مرور</button></section>
 <section id="app" hidden>
-<div id="view-home"><div id="stories"></div><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*">
-<button onclick="post()">نشر</button><div id="feed"></div></div>
+<div id="view-home"><div id="stories"></div><div id="composer" hidden><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*"><button onclick="post()">نشر</button></div><div id="feed"></div></div>
 <div id="view-reels" hidden><div id="reels"></div></div>
 <div id="view-search" hidden><input id="q" placeholder="ابحث عن مستخدم"><button onclick="search()">بحث</button><div id="results"></div></div>
 <div id="view-chats" hidden><div class="card"><h3>المحادثات</h3><p>ابدأ محادثة من البحث عن مستخدم</p><div id="chatlist"></div></div></div><div id="view-notifications" hidden><div id="notifs"></div></div><div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
@@ -23,7 +22,7 @@ nav button{flex:1;background:transparent;font-size:24px;padding:8px}nav button.o
 <nav id="nav" hidden>
 <button class="on" onclick="tab('home',this)">⌂</button>
 <button onclick="tab('search',this)">⌕</button>
-<button onclick="tab('home',this);cap.focus()" style="background:#fff;color:#160a10;border-radius:50%;width:44px;height:44px;flex:none">＋</button>
+<button onclick="tab('home',this);composer.hidden=!composer.hidden" style="background:#fff;color:#160a10;border-radius:50%;width:44px;height:44px;flex:none">＋</button>
 <button onclick="tab('reels',this)">▷</button>
 <button onclick="tab('profile',this)">◉</button></nav>
 <script>
@@ -40,12 +39,12 @@ function tab(name,btn){['home','reels','search','chats','notifications','profile
  if(name==='reels'){let v=document.querySelector('#reels video');if(v)v.play().catch(()=>{})}}
 const media=x=>x.media_path?((x.kind==='reel'||x.kind==='video')?`<video src="${x.media_path}" controls playsinline loop preload="metadata"></video>`:`<img src="${x.media_path}">`):'';
 async function load(){let posts=await(await fetch('/api/posts?limit=50')).json();
- feed.innerHTML=posts.map(x=>`<div class="card"><b>@${x.username}</b><p>${x.caption||''}</p>${media(x)}
+ feed.innerHTML=posts.filter(x=>x.media_path).map(x=>`<div class="card"><b>@${x.username}</b><p>${x.caption||''}</p>${media(x)}
  <div class="row"><button onclick="like('${x.id}')">إعجاب ${x.likes||0}</button>
  <button class="ghost" onclick="comment('${x.id}')">تعليق ${x.comments||0}</button>
  <button class="ghost" onclick="save('${x.id}')">حفظ</button></div><div id="c-${x.id}"></div></div>`).join('')||'<p>لا منشورات بعد</p>'}
 async function loadReels(){let posts=await(await fetch('/api/posts?kind=reel&limit=50')).json();
- reels.innerHTML=posts.length?posts.map(x=>`<div class="reel"><video src="${x.media_path}" loop playsinline preload="metadata"></video><div class="cap"><b>@${x.username}</b><p>${x.caption||''}</p><button onclick="like('${x.id}')">إعجاب ${x.likes||0}</button></div></div>`).join(''):'<p>لا ريلزات بعد، انشر أول ريل من الرئيسية</p>';
+ reels.innerHTML=posts.length?posts.filter(x=>x.media_path).map(x=>`<div class="reel"><video src="${x.media_path}" loop playsinline preload="metadata"></video><div class="cap"><b>@${x.username}</b><p>${x.caption||''}</p><button onclick="like('${x.id}')">إعجاب ${x.likes||0}</button></div></div>`).join(''):'<p>لا ريلزات بعد، انشر أول ريل من الرئيسية</p>';
  let io=new IntersectionObserver(es=>es.forEach(e=>{let v=e.target.querySelector('video');if(!v)return;e.isIntersecting?v.play().catch(()=>{}):v.pause()}),{threshold:.6});
  document.querySelectorAll('.reel').forEach(r=>io.observe(r))}
 async function like(id){await fetch('/api/posts/'+id+'/like',{method:'POST',headers:H()});load()}
