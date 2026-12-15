@@ -972,7 +972,7 @@ $('#liGo').onclick=function(){
   fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
   .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'خطأ بالدخول');return d})})
   .then(function(d){
-    localStorage.setItem('wisal_token',d.token);ME.u=u;
+    localStorage.setItem('wisal_token',d.token);localStorage.setItem('wisal_user',u);ME.u=u;
     if(u==='wasal01'){$('#profName').textContent='أبو تيم'}
     else if(signup&&$('#liName').value.trim()){$('#profName').textContent=$('#liName').value.trim()}
     $('#profUname').textContent=u+(u==='wasal01'?' ✔':'');$('#msgsTitle').textContent=u;
@@ -983,6 +983,10 @@ $('#liGo').onclick=function(){
 };
 $('#liPass').addEventListener('keydown',function(e){if(e.key==='Enter')$('#liGo').click()});
 
+/* restore session */
+(function(){var t=localStorage.getItem('wisal_token'),u=localStorage.getItem('wisal_user');
+ if(t&&u){ME.u=u;$('#profUname').textContent=u+(u==='wasal01'?' ✔':'');$('#msgsTitle').textContent=u;
+  $('#login').classList.add('off');document.body.classList.remove('locked');}})();
 /* init */
 fetch('/api/posts?limit=200').then(function(r){return r.json()}).then(function(ps){
  ps.forEach(function(p){var m=/^v(\d+)$/.exec(p.id);if(m)CLIPS[+m[1]-1]=p.media_path;
