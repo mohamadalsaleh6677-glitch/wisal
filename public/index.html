@@ -14,17 +14,17 @@ nav button{flex:1;background:transparent;font-size:15px}nav button.on{color:#ff9
 <button onclick="go('login')">دخول</button><button onclick="go('register')">حساب جديد</button>
 <button onclick="founder()">دخول المؤسس wasal01 بدون كلمة مرور</button></section>
 <section id="app" hidden>
-<div id="view-home"><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*">
+<div id="view-home"><div id="stories"></div><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*">
 <button onclick="post()">نشر</button><div id="feed"></div></div>
 <div id="view-reels" hidden><div id="reels"></div></div>
 <div id="view-search" hidden><input id="q" placeholder="ابحث عن مستخدم"><button onclick="search()">بحث</button><div id="results"></div></div>
-<div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
+<div id="view-chats" hidden><div class="card"><h3>المحادثات</h3><p>ابدأ محادثة من البحث عن مستخدم</p><div id="chatlist"></div></div></div><div id="view-notifications" hidden><div id="notifs"></div></div><div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
 </section></main>
 <nav id="nav" hidden>
 <button class="on" onclick="tab('home',this)">الرئيسية</button>
 <button onclick="tab('reels',this)">ريلز</button>
 <button onclick="tab('search',this)">بحث</button>
-<button onclick="tab('profile',this)">حسابي</button></nav>
+<button onclick="tab('chats',this)">رسائل</button><button onclick="tab('notifications',this)">إشعارات</button><button onclick="tab('profile',this)">حسابي</button></nav>
 <script>
 let token=localStorage.token||'',me=null;
 const H=()=>({Authorization:'Bearer '+token});
@@ -32,8 +32,8 @@ async function go(m){let r=await fetch('/api/auth/'+m,{method:'POST',headers:{'C
 async function founder(){let r=await fetch('/api/auth/founder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'wasal01'})});let d=await r.json();if(d.token){token=d.token;localStorage.token=token;me=d.user;show()}}
 function logout(){localStorage.removeItem('token');location.reload()}
 async function show(){auth.hidden=true;app.hidden=false;nav.hidden=false;
- if(!me)me=await(await fetch('/api/me',{headers:H()})).json();load();loadReels();loadProfile()}
-function tab(name,btn){['home','reels','search','profile'].forEach(x=>document.getElementById('view-'+x).hidden=x!==name);
+ if(!me)me=await(await fetch('/api/me',{headers:H()})).json();load();loadReels();loadProfile();loadStories();loadNotifs()}
+function tab(name,btn){['home','reels','search','chats','notifications','profile'].forEach(x=>document.getElementById('view-'+x).hidden=x!==name);
  document.querySelectorAll('nav button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
  document.querySelectorAll('video').forEach(v=>v.pause());
  if(name==='reels'){let v=document.querySelector('#reels video');if(v)v.play().catch(()=>{})}}
@@ -55,11 +55,16 @@ async function comment(id){let box=document.getElementById('c-'+id);
 async function sendComment(id){await fetch('/api/posts/'+id+'/comments',{method:'POST',headers:{...H(),'Content-Type':'application/json'},body:JSON.stringify({body:document.getElementById('ci-'+id).value})});comment(id)}
 async function post(){let f=new FormData();f.append('caption',cap.value);
  if(file.files[0]){f.append('media',file.files[0]);f.append('kind',file.files[0].type.startsWith('video')?'reel':'photo')}
- await fetch('/api/posts',{method:'POST',headers:H(),body:f});cap.value='';load();loadReels();loadProfile()}
+ await fetch('/api/posts',{method:'POST',headers:H(),body:f});cap.value='';load();loadReels();loadProfile();loadStories();loadNotifs()}
 async function search(){let us=await(await fetch('/api/search?q='+encodeURIComponent(q.value))).json();
  results.innerHTML=us.map(x=>`<div class="card"><b>@${x.username}</b> ${x.display_name||''}<button onclick="follow(${x.id})">متابعة</button></div>`).join('')||'<p>لا نتائج</p>'}
 async function follow(id){await fetch('/api/users/'+id+'/follow',{method:'POST',headers:H()});alert('تتابع الآن')}
 async function loadProfile(){if(!me)return;let x=await(await fetch('/api/users/'+me.username)).json();
  profile.innerHTML=`<div class="card"><h2>@${x.username}</h2><p>${x.display_name||''}</p><p>${x.bio||''}</p><div class="row"><button class="ghost">منشورات ${x.posts}</button><button class="ghost">متابعون ${x.followers}</button><button class="ghost">يتابع ${x.following}</button></div></div>`}
+
+async function loadStories(){let us=await(await fetch('/api/search?q=')).json();
+ stories.innerHTML='<div style="display:flex;gap:12px;overflow-x:auto;padding:8px 0">'+us.map(x=>`<div style="text-align:center;min-width:64px"><div style="width:58px;height:58px;border-radius:50%;background:linear-gradient(135deg,#ff7a18,#7a1030);display:flex;align-items:center;justify-content:center;font-size:22px;margin:auto">${(x.username||'?')[0].toUpperCase()}</div><small>@${x.username}</small></div>`).join('')+'</div>'}
+async function loadNotifs(){let ns=await(await fetch('/api/notifications',{headers:H()})).json().catch(()=>[]);
+ notifs.innerHTML=(Array.isArray(ns)&&ns.length)?ns.map(n=>`<div class="card">@${n.actor} ${n.type||''}</div>`).join(''):'<div class="card">لا إشعارات بعد</div>'}
 if(token)show();
 </script></html>
