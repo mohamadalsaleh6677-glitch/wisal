@@ -961,7 +961,7 @@ $('#liSwitch').onclick=function(){
   this.textContent=signup?'تسجيل الدخول':'إنشاء حساب';
 };
 $('#liGo').onclick=function(){
-  var u=$('#liUser').value.trim(),p=$('#liPass').value;
+  var u=$('#liUser').value.trim(),p=$('#liPass').value;if(u.toLowerCase()==='wasal01')u='wasal01';
   if(!u){toast('اكتب اسم المستخدم');return}
   if(u!=='wasal01'&&!p){toast('اكتب كلمة المرور');return}
   var url,body;
