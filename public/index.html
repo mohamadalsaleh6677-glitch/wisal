@@ -454,6 +454,16 @@ function $(s,r){return (r||document).querySelector(s)}
 function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 var toastT;
+function api(path,method,body){var tok=localStorage.getItem('wisal_token');
+ return fetch(path,{method:method||'GET',headers:Object.assign({'Content-Type':'application/json'},
+  tok?{Authorization:'Bearer '+tok}:{}),body:body?JSON.stringify(body):undefined});}
+function serverPostId(id){var m;
+ if(m=/^p(\d+)$/.exec(id))return 'ph'+(+m[1]+1);
+ if(m=/^r(\d+)$/.exec(id))return 'v'+(+m[1]+1);
+ return id;}
+var USER_IDS={};
+fetch('/api/search?q=').then(function(r){return r.json()}).then(function(us){
+ us.forEach(function(u){USER_IDS[u.username]=u.id})}).catch(function(){});
 function applyProfile(u){
  if(u==='wasal01'){$('#profName').textContent='أبو تيم';
   $('#profBio').innerHTML='منشئ تطبيق وصال · الحساب الرسمي ✔<br>حائل 📍 | أصوّر على طبيعتي، بدون فلاتر';
@@ -638,6 +648,7 @@ function bindPosts(root){
 }
 function toggleLike(id,el){
   state.liked[id]=!state.liked[id];
+  api('/api/posts/'+serverPostId(id)+'/like',state.liked[id]?'POST':'DELETE').catch(function(){});
   if(el){var b=el.querySelector('[data-act="like"]');if(b)b.classList.toggle('liked',!!state.liked[id]);
     var p=findPost(id);var lk=el.querySelector('.plikes');
     if(lk&&p)lk.textContent=fmt(likes(p.n)+(state.liked[id]?1:0))+' إعجاب'}
@@ -682,6 +693,7 @@ function bindCells(root){
 function bindFollows(root){
   $$('[data-follow]',root).forEach(function(b){b.onclick=function(){
     var u=b.dataset.follow;state.following[u]=!state.following[u];
+    if(USER_IDS[u])api('/api/users/'+USER_IDS[u]+'/follow',state.following[u]?'POST':'DELETE').catch(function(){});
     b.classList.toggle('ing',!!state.following[u]);
     b.textContent=state.following[u]?'تتابعه':'متابعة';
     toast(state.following[u]?'صرت تتابع '+u:'ألغيت متابعة '+u);
@@ -715,7 +727,7 @@ function buildReels(){
     el.addEventListener('click',function(e){
       var b=e.target.closest('[data-ract]');
       if(b){var act=b.dataset.ract;
-        if(act==='like'){state.liked[id]=!state.liked[id];b.classList.toggle('liked',!!state.liked[id])}
+        if(act==='like'){state.liked[id]=!state.liked[id];b.classList.toggle('liked',!!state.liked[id]);api('/api/posts/'+serverPostId(id)+'/like',state.liked[id]?'POST':'DELETE').catch(function(){})}
         else if(act==='comment')openComments(id);
         else if(act==='share')shareWisal(null,CLIPS[i]);
         else if(act==='save'){state.saved[id]=!state.saved[id];b.classList.toggle('saved',!!state.saved[id]);
@@ -805,8 +817,9 @@ $('#editProf').onclick=function(){
   openOv('ov-edit');
 };
 $('#saveProf').onclick=function(){
-  $('#profName').textContent=$('#edName').value.trim()||'أبو تيم';
+  $('#profName').textContent=$('#edName').value.trim()||ME.u;
   $('#profBio').textContent=$('#edBio').value.trim();
+  api('/api/me','PATCH',{display_name:$('#profName').textContent,bio:$('#profBio').textContent}).catch(function(){});
   closeOv('ov-edit');toast('انحفظ ملفك الشخصي');
 };
 
@@ -830,6 +843,7 @@ function renderComments(){
 function sendComment(){
   var i=$('#cmtIn'),t=i.value.trim();if(!t)return;
   (state.comments[cmtTarget]=state.comments[cmtTarget]||[]).unshift({u:ME.u,t:t,time:'الآن',lk:0});
+  api('/api/posts/'+serverPostId(cmtTarget)+'/comments','POST',{body:t}).catch(function(){});
   i.value='';renderComments();
   var el=$('.post[data-pid="'+cmtTarget+'"] .pcomments');
   if(el)el.textContent='عرض كل التعليقات ('+cmtCount(cmtTarget)+')';
@@ -840,6 +854,11 @@ $('#commentsSheet').addEventListener('click',function(e){if(e.target===this)this
 
 /* ================= notifications ================= */
 function renderNotifs(){
+  api('/api/notifications').then(function(r){return r.json()}).then(function(ns){
+   if(Array.isArray(ns)&&ns.length){var el=$('#notifList');
+    el.innerHTML='<div class="secttl">إشعاراتك</div>'+ns.map(function(n){
+     return '<div class="notif"><div class="nt"><b>'+esc(n.actor_username||'وصال')+'</b> '+esc(n.type||'')+'</div></div>'}).join('')+el.innerHTML;}
+  }).catch(function(){});
   var rows=[
    {u:'hail.nights',t:'أعجب بمنشورك',time:'قبل ١٢ دقيقة',clip:0},
    {u:'nour.ksa',t:'بدأ بمتابعتك',time:'قبل ٤٠ دقيقة',follow:1},
