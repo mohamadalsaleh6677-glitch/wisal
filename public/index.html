@@ -389,7 +389,10 @@ img,video{display:block}
     <div class="field"><label for="capIn">التعليق</label>
       <textarea id="capIn" rows="3" placeholder="اكتب تعليقك… #وصال"></textarea></div>
     <button class="bigbtn" id="publishBtn" disabled>نشر</button>
-    <p class="hint">النشر يظهر في جلستك الحالية داخل التطبيق.</p>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="bigbtn" id="kindPost" style="flex:1">منشور</button>
+      <button class="bigbtn" id="kindStory" style="flex:1;opacity:.55">قصة</button></div>
+    <p class="hint">منشورك يوصل لكل مستخدمين وصال.</p>
   </div>
 </div></div>
 
@@ -905,23 +908,37 @@ var pendingFile=null;
 $('#dropBtn').onclick=function(){$('#fileIn').click()};
 $('#fileIn').addEventListener('change',function(){
   var f=this.files[0];if(!f)return;
-  pendingFile={url:URL.createObjectURL(f),isImg:f.type.indexOf('image')===0};
+  pendingFile={file:f,url:URL.createObjectURL(f),isImg:f.type.indexOf('image')===0};
   var pv=$('#createPreview');pv.style.display='block';
   pv.innerHTML=pendingFile.isImg?'<img src="'+pendingFile.url+'" alt="">'
     :'<video src="'+pendingFile.url+'" controls playsinline loop muted autoplay></video>';
   $('#publishBtn').disabled=false;
   $('#dropBtn').querySelector('b').textContent='غيّر الملف';
 });
+var pubKind='post';
+$('#kindPost').onclick=function(){pubKind='post';this.style.opacity=1;$('#kindStory').style.opacity=.55};
+$('#kindStory').onclick=function(){pubKind='story';this.style.opacity=1;$('#kindPost').style.opacity=.55};
 $('#publishBtn').onclick=function(){
   if(!pendingFile)return;
+  var tok=localStorage.getItem('wisal_token');
+  if(!tok){toast('سجل دخولك أول');return}
   var capT=$('#capIn').value.trim()||'منشور جديد على وصال #وصال';
-  var p={id:'mine'+Date.now(),n:7,u:ME.u,cap:capT,time:'الآن'};
-  if(pendingFile.isImg)p.img=pendingFile.url;else p.src=pendingFile.url;
-  state.myPosts.unshift(p);
-  pendingFile=null;$('#capIn').value='';$('#createPreview').style.display='none';
-  $('#createPreview').innerHTML='';$('#publishBtn').disabled=true;$('#fileIn').value='';
-  closeOv('ov-create');renderFeed();renderProfGrid();go('home');window.scrollTo(0,0);
-  toast('اننشر منشورك على وصال 🎉');
+  var fd=new FormData();fd.append('media',pendingFile.file);fd.append('caption',capT);
+  fd.append('kind',pendingFile.isImg?'photo':'reel');
+  $('#publishBtn').textContent='جاري النشر...';$('#publishBtn').disabled=true;
+  fetch(pubKind==='story'?'/api/stories':'/api/posts',{method:'POST',
+    headers:{Authorization:'Bearer '+tok},body:fd})
+  .then(function(r){if(!r.ok)throw 0;return r.json()})
+  .then(function(){
+    var p={id:'mine'+Date.now(),n:7,u:ME.u,cap:capT,time:'الآن'};
+    if(pendingFile.isImg)p.img=pendingFile.url;else p.src=pendingFile.url;
+    if(pubKind!=='story')state.myPosts.unshift(p);
+    pendingFile=null;$('#capIn').value='';$('#createPreview').style.display='none';
+    $('#createPreview').innerHTML='';$('#fileIn').value='';
+    closeOv('ov-create');renderFeed();renderProfGrid();go('home');window.scrollTo(0,0);
+    toast(pubKind==='story'?'اننشرت قصتك 🎉':'اننشر منشورك على وصال 🎉');
+  }).catch(function(){toast('ما اننشر، حاول مرة ثانية')})
+  .finally(function(){$('#publishBtn').textContent='نشر';$('#publishBtn').disabled=false});
 };
 
 /* ================= navigation ================= */
