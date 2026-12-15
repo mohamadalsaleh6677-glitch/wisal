@@ -451,6 +451,10 @@ function $(s,r){return (r||document).querySelector(s)}
 function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 var toastT;
+function shareWisal(t){var url=location.href;
+ if(navigator.share){navigator.share({title:'وصال',text:t||'تعال شوف وصال',url:url}).catch(function(){})}
+ else if(navigator.clipboard){navigator.clipboard.writeText(url).then(function(){toast('اننسخ الرابط ✔')})}
+ else toast(url)}
 function toast(m){var t=$('#toast');t.textContent=m;t.classList.add('go');clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('go')},2200)}
 
 /* ================= data ================= */
@@ -583,7 +587,7 @@ function bindPosts(root){
       else if(act==='save'){state.saved[id]=!state.saved[id];b.classList.toggle('saved',!!state.saved[id]);
         toast(state.saved[id]?'انحفظ في مجموعتك':'انشال من المحفوظة');if(state.cur==='profile')renderProfGrid()}
       else if(act==='comment')openComments(id);
-      else if(act==='share')toast('انسخ الرابط وشاركه مع ناسك');
+      else if(act==='share')shareWisal();
       else if(act==='menu')toast('خيارات المنشور');
       else if(act==='media'){
         var v=el.querySelector('video');if(!v)return;
@@ -678,7 +682,7 @@ function buildReels(){
       if(b){var act=b.dataset.ract;
         if(act==='like'){state.liked[id]=!state.liked[id];b.classList.toggle('liked',!!state.liked[id])}
         else if(act==='comment')openComments(id);
-        else if(act==='share')toast('انسخ الرابط وشاركه مع ناسك');
+        else if(act==='share')shareWisal();
         else if(act==='save'){state.saved[id]=!state.saved[id];b.classList.toggle('saved',!!state.saved[id]);
           toast(state.saved[id]?'انحفظ الريلز':'انشال من المحفوظة')}
         return;
@@ -749,7 +753,7 @@ $$('.ptabs button').forEach(function(b){b.onclick=function(){
   $$('.ptabs button').forEach(function(x){x.classList.toggle('on',x===b)});
   renderProfGrid();
 }});
-$('#shareProf').onclick=function(){toast('انسخ رابط ملفك وشاركه')};
+$('#shareProf').onclick=function(){shareWisal('هذا حسابي في وصال')};
 $('#profMenu').onclick=function(){
   if(confirmLogout())return;
 };
