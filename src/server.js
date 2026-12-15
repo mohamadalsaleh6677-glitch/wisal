@@ -5,7 +5,9 @@ jwt=require('jsonwebtoken'),multer=require('multer'),path=require('path'),fs=req
 const app=express(),pool=new Pool({connectionString:process.env.DATABASE_URL});
 const SECRET=process.env.JWT_SECRET||'dev-only-change-me';
 const UP=process.env.UPLOAD_DIR||'uploads';fs.mkdirSync(UP,{recursive:true});
-app.use(cors());app.use(express.json({limit:'2mb'}));
+app.use(cors());
+pool.query(require('fs').readFileSync(require('path').join(__dirname,'schema.sql'),'utf8')).then(()=>console.log('schema ready')).catch(e=>console.error('schema',e.message));
+app.use(express.static(require('path').join(__dirname,'..','public')));app.use(express.json({limit:'2mb'}));
 app.use('/media',express.static(path.resolve(UP),{acceptRanges:true,maxAge:'7d'}));
 const upload=multer({dest:UP,limits:{fileSize:200*1024*1024}});
 const auth=(req,res,next)=>{const t=(req.headers.authorization||'').replace('Bearer ','');
