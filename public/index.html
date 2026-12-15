@@ -9,7 +9,7 @@ button{background:#ff7a18;color:#fff;font-weight:700;cursor:pointer}.ghost{backg
 nav button{flex:1;background:transparent;font-size:24px;padding:8px}nav button.on{color:#ff9a3d}.reel{height:calc(100vh - 150px);scroll-snap-align:start;position:relative}
 .reel video{height:100%}.cap{position:absolute;bottom:14px;right:14px;text-shadow:0 1px 6px #000}
 </style>
-<header style="display:flex;justify-content:space-between;align-items:center"><button class="ghost" style="width:auto" onclick="tab('notifications',this)">🔔</button><div><h1>وصال</h1><p>تطبيق أبو عبيدة وأبو حمد الشرقية</p></div><button class="ghost" style="width:auto" onclick="tab('chats',this)">✉️</button></header><main>
+<header style="display:flex;justify-content:space-between;align-items:center"><button class="ghost" style="width:auto" onclick="tab('ideas',this)">✨</button><div><h1>وصال</h1><p>تطبيق أبو عبيدة وأبو حمد الشرقية</p></div><button class="ghost" style="width:auto" onclick="tab('chats',this)">✉️</button></header><main>
 <section id="auth"><input id="u" placeholder="اسم المستخدم"><input id="p" type="password" placeholder="كلمة المرور">
 <button onclick="go('login')">دخول</button><button onclick="go('register')">حساب جديد</button>
 <button onclick="founder()">دخول المؤسس wasal01 بدون كلمة مرور</button></section>
@@ -17,7 +17,12 @@ nav button{flex:1;background:transparent;font-size:24px;padding:8px}nav button.o
 <div id="view-home"><div id="stories"></div><div id="composer" hidden><input id="cap" placeholder="اكتب منشوراً"><input id="file" type="file" accept="image/*,video/*"><button onclick="post()">نشر</button></div><div id="feed"></div></div>
 <div id="view-reels" hidden><div id="reels"></div></div>
 <div id="view-search" hidden><input id="q" placeholder="ابحث عن مستخدم"><button onclick="search()">بحث</button><div id="results"></div></div>
-<div id="view-chats" hidden><div class="card"><h3>المحادثات</h3><p>ابدأ محادثة من البحث عن مستخدم</p><div id="chatlist"></div></div></div><div id="view-notifications" hidden><div id="notifs"></div></div><div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
+<div id="view-chats" hidden><div class="card"><h3>المحادثات</h3><p>ابدأ محادثة من البحث عن مستخدم</p><div id="chatlist"></div></div></div><div id="view-notifications" hidden><div id="notifs"></div></div><div id="view-ideas" hidden>
+<div class="card"><h3>✨ نور وصال</h3><p>3 أنوار بس باليوم، تعطيها للمنشور اللي يستاهل.</p><button onclick="alert('أعطيت نوراً ✨')">أعطي نور</button></div>
+<div class="card"><h3>⏳ كبسولة وصال</h3><p>منشور مقفل يفتح بعد ساعة أو بكرا أو أسبوع.</p><button onclick="alert('انقفلت الكبسولة ⏳')">اقفل كبسولة</button></div>
+<div class="card"><h3>🔗 سلسلة وصال</h3><p>كمّل منشور غيرك وخلّيه حلقة بقصة.</p></div>
+<div class="card"><h3>🌍 سؤال العالم</h3><p>وش الشي اللي يهدّيك إذا ضاق صدرك؟</p><input placeholder="جوابك"><button>أرسل</button></div></div>
+<div id="view-profile" hidden><div id="profile"></div><button class="ghost" onclick="logout()">خروج</button></div>
 </section></main>
 <nav id="nav" hidden>
 <button class="on" onclick="tab('home',this)">⌂</button>
@@ -33,7 +38,7 @@ async function founder(){let r=await fetch('/api/auth/founder',{method:'POST',he
 function logout(){localStorage.removeItem('token');location.reload()}
 async function show(){auth.hidden=true;app.hidden=false;nav.hidden=false;
  if(!me)me=await(await fetch('/api/me',{headers:H()})).json();load();loadReels();loadProfile();loadStories();loadNotifs()}
-function tab(name,btn){['home','reels','search','chats','notifications','profile'].forEach(x=>document.getElementById('view-'+x).hidden=x!==name);
+function tab(name,btn){['home','reels','search','chats','notifications','ideas','profile'].forEach(x=>document.getElementById('view-'+x).hidden=x!==name);
  document.querySelectorAll('nav button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
  document.querySelectorAll('video').forEach(v=>v.pause());
  if(name==='reels'){let v=document.querySelector('#reels video');if(v)v.play().catch(()=>{})}}
