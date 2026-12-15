@@ -265,7 +265,7 @@ img,video{display:block}
   <div class="lbox">
     <div class="wordmark">وصال</div>
     <div class="sub">تطبيق أبو عبيدة وأبو حمد الشرقية</div>
-    <input id="liUser" value="" placeholder="اسم المستخدم" autocomplete="username" aria-label="اسم المستخدم">
+    <input id="liUser" value="" placeholder="مثال: user123" autocomplete="username" aria-label="اسم المستخدم">
     <input id="liName" value="" placeholder="الاسم" style="display:none" aria-label="الاسم">
     <input id="liPass" type="password" placeholder="كلمة المرور" autocomplete="current-password" aria-label="كلمة المرور">
     <button class="lbtn" id="liGo">تسجيل الدخول</button>
@@ -317,7 +317,7 @@ img,video{display:block}
     <!-- ===== profile ===== -->
     <section class="screen" id="scr-profile">
       <div class="profhead">
-        <div class="uname"><span id="profUname">wasal01</span><span data-ic="chev"></span></div>
+        <div class="uname"><span id="profUname">user123</span><span data-ic="chev"></span></div>
         <div class="topacts">
           <button class="iconbtn" data-go="create" aria-label="منشور جديد"></button>
           <button class="iconbtn" id="profMenu" aria-label="القائمة"></button>
@@ -364,7 +364,7 @@ img,video{display:block}
 
 <!-- messages -->
 <div class="overlay" id="ov-msgs"><div class="ovinner">
-  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button><h2 id="msgsTitle">wasal01</h2>
+  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button><h2 id="msgsTitle">user123</h2>
   <button class="iconbtn" id="newMsg" aria-label="رسالة جديدة"></button></div>
   <div class="searchbar" style="margin-top:4px"><span data-ic="search"></span><input id="msgSearch" placeholder="ابحث في الرسائل"></div>
   <div class="ovbody" id="msgList"></div>
@@ -454,7 +454,7 @@ var toastT;
 function toast(m){var t=$('#toast');t.textContent=m;t.classList.add('go');clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('go')},2200)}
 
 /* ================= data ================= */
-var ME={u:'wasal01',name:'أبو تيم',c:'var(--grad)',l:'و'};
+var ME={u:'',name:'مستخدم',c:'var(--grad)',l:'و'};
 var USERS=[
  ME,
  {u:'hail.nights',name:'ليالي حائل',c:'linear-gradient(135deg,#7a1030,#ff7a1a)',l:'ل'},
@@ -755,7 +755,7 @@ $('#profMenu').onclick=function(){
 };
 var menuOpen=false;
 function confirmLogout(){
-  toast('وصال · wasal01 — اضغط مرة ثانية لتسجيل الخروج');
+  toast('وصال — اضغط مرة ثانية لتسجيل الخروج');
   if(menuOpen){menuOpen=false;$('#login').classList.remove('off');document.body.classList.add('locked');pauseAll();return true}
   menuOpen=true;setTimeout(function(){menuOpen=false},3000);return false;
 }
