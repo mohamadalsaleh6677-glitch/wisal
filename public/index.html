@@ -294,7 +294,7 @@ img,video{display:block}
         <div class="wordmark">وصال</div>
         <div class="topacts">
           <button class="iconbtn" data-open="notifs" aria-label="الإشعارات"></button>
-          <button class="iconbtn" data-open="msgs" aria-label="الرسائل"><span class="badge">3</span></button>
+          <button class="iconbtn" data-open="msgs" aria-label="الرسائل"></button>
         </div>
       </div>
       <div class="stories" id="stories"></div>
@@ -317,7 +317,7 @@ img,video{display:block}
     <!-- ===== profile ===== -->
     <section class="screen" id="scr-profile">
       <div class="profhead">
-        <div class="uname"><span id="profUname">user123</span><span data-ic="chev"></span></div>
+        <div class="uname"><span id="profUname">user123</span><span data-ic="chev"></span><span id="profLock" style="font-size:11px;color:#ffb01a"></span></div>
         <div class="topacts">
           <button class="iconbtn" data-go="create" aria-label="منشور جديد"></button>
           <button class="iconbtn" id="profMenu" aria-label="القائمة"></button>
@@ -402,7 +402,20 @@ img,video{display:block}
   <div class="ovbody" style="padding-top:18px">
     <div class="field"><label for="edName">الاسم</label><input id="edName"></div>
     <div class="field"><label for="edBio">النبذة</label><textarea id="edBio" rows="3"></textarea></div>
+    <div class="field"><label>الخصوصية</label>
+      <label style="display:flex;align-items:center;gap:8px;padding:10px 0;color:var(--txt);font-size:14px">
+        <input type="checkbox" id="edPrivate" style="width:18px;height:18px;accent-color:#ff7a18"> حساب خاص
+      </label>
+      <p class="hint" style="margin:4px 0 0">عند التفعيل لا يشوف منشوراتك وقصصك إلا متابعينك المقبولين، وأي طلب متابعة جديد يحتاج موافقتك.</p>
+    </div>
     <button class="bigbtn" id="saveProf">حفظ</button>
+    <div class="field" style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
+      <label for="edCurPass">تغيير كلمة المرور</label>
+      <input id="edCurPass" type="password" autocomplete="current-password" placeholder="كلمة المرور الحالية" style="margin-bottom:8px">
+      <input id="edNewPass" type="password" autocomplete="new-password" placeholder="كلمة المرور الجديدة (6 أحرف على الأقل)">
+      <p class="hint" style="margin:6px 0 8px">تغيير كلمة المرور يُخرج كل الجلسات الأخرى من حسابك.</p>
+      <button class="bigbtn" id="changePassBtn" style="background:#331622">تغيير كلمة المرور</button>
+    </div>
   </div>
 </div></div>
 
@@ -472,7 +485,8 @@ function applyProfile(u){
 function loadProfile(u){
   fetch('/api/users/'+encodeURIComponent(u)).then(function(r){return r.ok?r.json():null}).then(function(p){
     if(!p)return;
-    ME.u=p.username;ME.name=p.display_name||p.username;ME.founder=!!p.is_founder;
+    ME.u=p.username;ME.name=p.display_name||p.username;ME.founder=!!p.is_founder;ME.is_private=!!p.is_private;
+    var _lk=$('#profLock');if(_lk)_lk.textContent=ME.is_private?'🔒 حساب خاص':'';
     $('#profName').textContent=p.display_name||p.username;
     $('#profBio').textContent=p.bio||(p.username==='wasal01'?'منشئ تطبيق وصال':'حساب جديد في وصال ✨');
     $('#profUname').textContent=p.username+(p.is_founder?' ✔':'');
@@ -521,12 +535,12 @@ function shareWisal(t,media){
 function toast(m){var t=$('#toast');t.textContent=m;t.classList.add('go');clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('go')},2200)}
 
 /* ================= data ================= */
-var ME={u:'',name:'مستخدم',c:'var(--grad)',l:'و'};
+var ME={u:'',name:'مستخدم',c:'var(--grad)',l:'و',is_private:false};
 var USERS=[ME];
 var AVCOLORS=['linear-gradient(135deg,#7a1030,#ff7a1a)','linear-gradient(135deg,#5a3418,#c98a3d)','linear-gradient(135deg,#123a5a,#2e8fc2)','linear-gradient(135deg,#4a1060,#b04ad0)','linear-gradient(135deg,#8e5a12,#ffb01a)'];
 function colorFor(u){var s=String(u||''),h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;return AVCOLORS[h%AVCOLORS.length]}
 function fmt(n){return n>=1000?(n/1000).toFixed(1).replace('.0','')+' ألف':String(n)}
-var state={liked:{},saved:{},following:{},comments:{},myPosts:[],muted:true,cur:'home',myId:null};
+var state={liked:{},saved:{},following:{},followRequested:{},comments:{},myPosts:[],muted:true,cur:'home',myId:null};
 function userOf(u){for(var i=0;i<USERS.length;i++)if(USERS[i].u===u)return USERS[i];return {u:u,name:u,c:colorFor(u),l:(u||'و')[0]}}
 function avHTML(u,cls){var x=userOf(u);return '<span class="av '+(cls||'')+'" style="background:'+x.c+'">'+x.l+'</span>'}
 function tagsHTML(c){return esc(c).replace(/#(\S+)/g,'<span class="tags">#$1</span>')}
@@ -534,10 +548,10 @@ function tagsHTML(c){return esc(c).replace(/#(\S+)/g,'<span class="tags">#$1</sp
 /* lazy video loading */
 var lazyIO=new IntersectionObserver(function(es){es.forEach(function(e){
   var v=e.target;
-  if(e.isIntersecting&&v.dataset.src&&!v.src){v.src=v.dataset.src;v.load()}
+  if(e.isIntersecting&&v.dataset.src&&v.dataset.src!=='null'&&!v.src){v.src=v.dataset.src;v.load()}
 })},{rootMargin:'600px'});
 function posterOf(src){return ''}
-function lazyVid(src,attrs){var p=posterOf(src);return '<video data-src="'+src+'" '+(p?'poster="'+p+'" ':'')+'preload="metadata" playsinline '+(attrs||'')+'></video>'}
+function lazyVid(src,attrs){if(!src)return '';var p=posterOf(src);return '<video data-src="'+esc(src)+'" '+(p?'poster="'+p+'" ':'')+'preload="metadata" playsinline '+(attrs||'')+'></video>'}
 function watchLazy(root){$$('video[data-src]',root).forEach(function(v){lazyIO.observe(v)})}
 
 /* ================= stories ================= */
@@ -696,7 +710,7 @@ function feedPlayIO(){
   if(feedIO)feedIO.disconnect();
   feedIO=new IntersectionObserver(function(es){es.forEach(function(e){
     var v=e.target.querySelector('video');if(!v)return;
-    if(e.isIntersecting&&state.cur==='home'){if(!v.src&&v.dataset.src){v.src=v.dataset.src}v.play().catch(function(){})}
+    if(e.isIntersecting&&state.cur==='home'){if(!v.src&&v.dataset.src&&v.dataset.src!=='null'){v.src=v.dataset.src}v.play().catch(function(){})}
     else v.pause();
   })},{threshold:.55});
   $$('#feed .post').forEach(function(p){feedIO.observe(p)});
@@ -704,7 +718,7 @@ function feedPlayIO(){
 
 /* ================= explore ================= */
 function feedCellHTML(p){
-  var media=p.kind==='photo'?'<img src="'+p.img+'" alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy">':lazyVid(p.src,'muted');
+  var media=(p.kind==='photo'||p.img)?'<img src="'+esc(p.img||'')+'" alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy">':lazyVid(p.src,'muted');
   return '<button class="cell" data-post="'+esc(p.id)+'" aria-label="منشور">'+media
     +'<span class="views">'+IC.heart+' '+fmt(p.likes||0)+'</span></button>';
 }
@@ -720,20 +734,41 @@ function renderExplore(q){
   var box=$('#searchAccts');
   if(!q){box.innerHTML='';return}
   box.innerHTML='<div class="sb" style="padding:8px 2px">جاري البحث عن حسابات...</div>';
-  fetch('/api/search?q='+encodeURIComponent(q)).then(function(r){return r.json()}).then(function(us){
+  var _stok=localStorage.getItem('wisal_token');
+  fetch('/api/search?q='+encodeURIComponent(q),_stok?{headers:{Authorization:'Bearer '+_stok}}:{}).then(function(r){return r.json()}).then(function(us){
    us=Array.isArray(us)?us:[];
-   box.innerHTML=us.map(function(u){USER_IDS[u.username]=u.id;
-    return '<div class="acct">'+avHTML(u.username)+'<div><div class="nm">'+esc(u.username)+'</div><div class="sb">'+esc(u.display_name||'')+'</div></div>'
-     +(u.username===ME.u?'':'<button class="followbtn" data-follow="'+esc(u.username)+'">متابعة</button>')+'</div>'}).join('');
+   us.forEach(function(u){USER_IDS[u.username]=u.id;
+    if(u.username!==ME.u){state.following[u.username]=!!u.is_following;state.followRequested[u.username]=!!u.follow_requested}});
+   box.innerHTML=us.map(function(u){
+    var f=!!state.following[u.username],rq=!!state.followRequested[u.username];
+    return '<div class="acct">'+avHTML(u.username)+'<div><div class="nm">'+esc(u.username)+(u.is_private?' 🔒':'')+'</div><div class="sb">'+esc(u.display_name||'')+'</div></div>'
+     +(u.username===ME.u?'':'<button class="followbtn '+(f||rq?'ing':'')+'" data-follow="'+esc(u.username)+'">'+(f?'تتابعه':(rq?'تم الإرسال':'متابعة'))+'</button>')+'</div>'}).join('');
    bindFollows(box);}).catch(function(){box.innerHTML=''});
 }
+function followLabel(u){return state.following[u]?'تتابعه':(state.followRequested[u]?'تم الإرسال':'متابعة')}
 function bindFollows(root){
   $$('[data-follow]',root).forEach(function(b){b.onclick=function(){
-    var u=b.dataset.follow,next=!state.following[u];state.following[u]=next;
-    if(USER_IDS[u])api('/api/users/'+USER_IDS[u]+'/follow',next?'POST':'DELETE').then(function(r){if(!r.ok)throw 0}).catch(function(){
-      state.following[u]=!next;b.classList.toggle('ing',!next);b.textContent=!next?'تتابعه':'متابعة';toast('ما انسجلت المتابعة، سجل دخولك أول');});
-    b.classList.toggle('ing',next);b.textContent=next?'تتابعه':'متابعة';
-    toast(next?'صرت تتابع '+u:'ألغيت متابعة '+u);
+    var u=b.dataset.follow;
+    if(!localStorage.getItem('wisal_token')){toast('سجل دخولك أول');return}
+    if(!USER_IDS[u]){toast('ما قدرنا نحدد الحساب');return}
+    var wasFollowing=!!state.following[u],wasRequested=!!state.followRequested[u];
+    var next=!wasFollowing&&!wasRequested;
+    b.disabled=true;
+    api('/api/users/'+USER_IDS[u]+'/follow',next?'POST':'DELETE')
+    .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'error');return d})})
+    .then(function(d){
+      state.following[u]=!!d.following;state.followRequested[u]=!!d.requested;
+      b.classList.toggle('ing',!!(d.following||d.requested));
+      b.textContent=followLabel(u);
+      if(d.requested)toast('انرسل طلب المتابعة لـ '+u+' وينتظر الموافقة');
+      else if(d.following)toast('صرت تتابع '+u);
+      else toast(wasRequested?'ألغيت طلب المتابعة':'ألغيت متابعة '+u);
+    }).catch(function(e){
+      state.following[u]=wasFollowing;state.followRequested[u]=wasRequested;
+      b.classList.toggle('ing',!!(wasFollowing||wasRequested));
+      b.textContent=followLabel(u);
+      toast(e.message==='unauthorized'?'سجل دخولك أول':'ما انسجلت المتابعة');
+    }).finally(function(){b.disabled=false});
   }});
 }
 $('#searchIn').addEventListener('input',function(){renderExplore(this.value)});
@@ -760,7 +795,7 @@ function buildReels(){
     +'<button data-ract="save" class="'+(state.saved[id]?'saved':'')+'">'+IC.save+'<span>حفظ</span></button>'
     +'</div>'
     +'<div class="rmeta"><div class="ruser">'+avHTML(p.u)+'<span>'+esc(p.u)+'</span>'
-    +(p.u===ME.u?'':'<button class="followbtn '+(state.following[p.u]?'ing':'')+'" data-follow="'+esc(p.u)+'">'+(state.following[p.u]?'تتابعه':'متابعة')+'</button>')
+    +(p.u===ME.u?'':'<button class="followbtn '+(state.following[p.u]||state.followRequested[p.u]?'ing':'')+'" data-follow="'+esc(p.u)+'">'+followLabel(p.u)+'</button>')
     +'</div><div class="rcap">'+tagsHTML(p.cap)+'</div>'
     +'<div class="rmusic">'+IC.music+'<span>صوت أصلي · '+esc(p.u)+'</span></div></div></div>';
   }).join('');
@@ -862,7 +897,13 @@ $('#profMenu').onclick=function(){
 var menuOpen=false;
 function confirmLogout(){
   toast('وصال — اضغط مرة ثانية لتسجيل الخروج');
-  if(menuOpen){menuOpen=false;localStorage.removeItem('wisal_token');localStorage.removeItem('wisal_user');location.reload();return true}
+  if(menuOpen){
+    menuOpen=false;
+    var tok=localStorage.getItem('wisal_token');
+    var done=function(){localStorage.removeItem('wisal_token');localStorage.removeItem('wisal_user');location.reload()};
+    if(!tok){done();return true}
+    fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+tok}}).then(done,done);
+    return true}
   menuOpen=true;setTimeout(function(){menuOpen=false},3000);return false;
 }
 $('#profAv').onclick=function(){var inp=document.createElement('input');inp.type='file';inp.accept='image/*';
@@ -873,13 +914,42 @@ $('#profAv').onclick=function(){var inp=document.createElement('input');inp.type
 $('#editProf').onclick=function(){
   $('#edName').value=$('#profName').textContent;
   $('#edBio').value=$('#profBio').textContent;
+  $('#edPrivate').checked=!!ME.is_private;
   openOv('ov-edit');
 };
 $('#saveProf').onclick=function(){
-  $('#profName').textContent=$('#edName').value.trim()||ME.u;
-  $('#profBio').textContent=$('#edBio').value.trim();
-  api('/api/me','PATCH',{display_name:$('#profName').textContent,bio:$('#profBio').textContent}).catch(function(){});
-  closeOv('ov-edit');toast('انحفظ ملفك الشخصي');
+  var newName=$('#edName').value.trim()||ME.u,newBio=$('#edBio').value.trim(),priv=$('#edPrivate').checked;
+  var btn=this;btn.disabled=true;
+  api('/api/me','PATCH',{display_name:newName,bio:newBio})
+  .then(function(r){if(!r.ok)throw 0;return r.json()})
+  .then(function(){return api('/api/me/settings','PATCH',{is_private:priv})})
+  .then(function(r){if(!r.ok)throw 0;return r.json()})
+  .then(function(u){
+    ME.is_private=!!u.is_private;ME.name=newName;
+    $('#profName').textContent=newName;$('#profBio').textContent=newBio;
+    var lk=$('#profLock');if(lk)lk.textContent=ME.is_private?'🔒 حساب خاص':'';
+    loadProfile(ME.u);loadRealPosts();loadStories();
+    closeOv('ov-edit');toast(priv?'حسابك صار خاص 🔒':'حسابك صار عام');
+  }).catch(function(){toast('ما انحفظت التغييرات، حاول مرة ثانية');loadProfile(ME.u)})
+  .finally(function(){btn.disabled=false});
+};
+$('#changePassBtn').onclick=function(){
+  var cur=$('#edCurPass').value,nw=$('#edNewPass').value;
+  if(!cur){toast('اكتب كلمة المرور الحالية');return}
+  if(nw.length<6){toast('كلمة المرور الجديدة 6 أحرف على الأقل');return}
+  var btn=this;btn.disabled=true;
+  api('/api/me/password','POST',{current_password:cur,new_password:nw})
+  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'error');return d})})
+  .then(function(d){
+    if(d&&d.token)localStorage.setItem('wisal_token',d.token);
+    $('#edCurPass').value='';$('#edNewPass').value='';
+    toast('تغيرت كلمة المرور وطلعت كل الجلسات الثانية ✔');
+  }).catch(function(e){
+    if(e.message==='wrong_password')toast('كلمة المرور الحالية غير صحيحة');
+    else if(e.message==='invalid_password')toast('كلمة المرور الجديدة 6 أحرف على الأقل');
+    else if(e.message==='unauthorized')toast('انتهت جلستك، سجل دخولك من جديد');
+    else toast('ما تغيرت كلمة المرور، حاول مرة ثانية');
+  }).finally(function(){btn.disabled=false});
 };
 
 /* ================= comments ================= */
@@ -916,7 +986,7 @@ $('#cmtIn').addEventListener('keydown',function(e){if(e.key==='Enter')sendCommen
 $('#commentsSheet').addEventListener('click',function(e){if(e.target===this)this.classList.remove('on')});
 
 /* ================= notifications ================= */
-var NOTIF_TEXT={like:'أعجب بمنشورك',comment:'علّق على منشورك',follow:'بدأ بمتابعتك',message:'أرسل لك رسالة'};
+var NOTIF_TEXT={like:'أعجب بمنشورك',comment:'علّق على منشورك',follow:'بدأ بمتابعتك',message:'أرسل لك رسالة',follow_request:'طلب متابعتك',follow_accept:'قبل طلب متابعتك'};
 function renderNotifs(){
   var el=$('#notifList');
   if(!localStorage.getItem('wisal_token')){
@@ -924,11 +994,34 @@ function renderNotifs(){
     return;
   }
   el.innerHTML='<div class="secttl">الإشعارات</div><div class="empty" style="padding:18px;text-align:center;color:var(--mut)">جاري التحميل...</div>';
-  api('/api/notifications').then(function(r){return r.ok?r.json():[]}).then(function(ns){
-    ns=Array.isArray(ns)?ns:[];
-    el.innerHTML='<div class="secttl">الإشعارات</div>'+(ns.length?ns.map(function(n){
+  Promise.all([
+    api('/api/notifications').then(function(r){return r.ok?r.json():[]}),
+    api('/api/me/follow-requests').then(function(r){return r.ok?r.json():[]})
+  ]).then(function(res){
+    var ns=Array.isArray(res[0])?res[0]:[],reqs=Array.isArray(res[1])?res[1]:[];
+    var reqHtml='';
+    if(reqs.length){
+      reqHtml='<div class="secttl">طلبات المتابعة</div>'+reqs.map(function(u){
+        return '<div class="notif" data-req-row="'+u.id+'">'+avHTML(u.username)+'<div class="nt" style="flex:1"><b>'+esc(u.username)+'</b> <span>'+esc(u.display_name||'')+'</span>'
+          +'<div style="display:flex;gap:8px;margin-top:8px">'
+          +'<button class="followbtn" data-req-act="accept" data-req-id="'+u.id+'" style="margin:0;padding:6px 16px;min-height:32px">قبول</button>'
+          +'<button class="followbtn ing" data-req-act="reject" data-req-id="'+u.id+'" style="margin:0;padding:6px 16px;min-height:32px">رفض</button>'
+          +'</div></div></div>';
+      }).join('');
+    }
+    el.innerHTML=reqHtml+'<div class="secttl">الإشعارات</div>'+(ns.length?ns.map(function(n){
       return '<div class="notif">'+avHTML(n.actor_username||'')+'<div class="nt"><b>'+esc(n.actor_username||'وصال')+'</b> '+esc(NOTIF_TEXT[n.type]||n.type||'')+' <span>'+esc(timeAgo(n.created_at))+'</span></div></div>';
     }).join(''):'<div class="empty" style="padding:18px;text-align:center;color:var(--mut)">ما في إشعارات بعد.</div>');
+    $$('[data-req-act]',el).forEach(function(btn){btn.onclick=function(){
+      var id=btn.dataset.reqId,act=btn.dataset.reqAct;
+      btn.disabled=true;
+      api('/api/me/follow-requests/'+id+'/'+act,'POST')
+      .then(function(r){if(!r.ok)throw 0;return r.json()})
+      .then(function(){
+        toast(act==='accept'?'تم قبول طلب المتابعة ✔':'تم رفض طلب المتابعة');
+        renderNotifs();loadProfile(ME.u);loadRealPosts();loadStories();
+      }).catch(function(){btn.disabled=false;toast('ما تم تنفيذ الطلب، حاول مرة ثانية')});
+    }});
   }).catch(function(){el.innerHTML='<div class="secttl">الإشعارات</div><div class="empty" style="padding:18px;text-align:center;color:var(--mut)">تعذر تحميل الإشعارات.</div>'});
 }
 
@@ -1035,7 +1128,7 @@ $('#publishBtn').onclick=function(){
     headers:{Authorization:'Bearer '+tok},body:fd})
   .then(function(r){if(!r.ok)throw 0;return r.json()})
   .then(function(saved){
-    var p={id:(saved&&saved.id)||('mine'+Date.now()),n:7,u:ME.u,cap:capT,time:'الآن',likes:0,comments:0};
+    var p={id:(saved&&saved.id)||('mine'+Date.now()),n:7,u:ME.u,kind:pendingFile.isImg?'photo':'reel',cap:capT,time:'الآن',likes:0,comments:0};
     if(pendingFile.isImg){p.img=(saved&&saved.media_path)||pendingFile.url;p.src=null}else{p.src=(saved&&saved.media_path)||pendingFile.url;p.img=null}
     if(pubKind!=='story'){state.myPosts.unshift(p);loadProfile(ME.u)}else{loadStories()}
     pendingFile=null;$('#capIn').value='';$('#createPreview').style.display='none';
@@ -1114,7 +1207,6 @@ $('#liSwitch').onclick=function(){
 };
 $('#liGo').onclick=function(){
   var u=$('#liUser').value.trim(),p=$('#liPass').value;
-  if(u.toLowerCase()==='wasal01')u='wasal01';
   if(!u){toast('اكتب اسم المستخدم');return}
   if(!p){toast('اكتب كلمة المرور');return}
   var url,body;
@@ -1130,7 +1222,10 @@ $('#liGo').onclick=function(){
     applyProfile(uname);loadThreads();loadSaves();loadRealPosts();
     $('#login').classList.add('off');document.body.classList.remove('locked');
     toast('هلا فيك في وصال 👋');go('home');
-  }).catch(function(e){toast(e.message||'ما قدرنا ندخلك، تأكد من البيانات')})
+  }).catch(function(e){
+    var map={'invalid username':'اسم المستخدم غير صالح: 3-30 حرفًا/رقمًا بدون مسافات (يسمح بـ . و _)','username taken':'اسم المستخدم محجوز، جرّب اسمًا ثانيًا','invalid login':'اسم المستخدم أو كلمة المرور غير صحيحة'};
+    toast(map[e.message]||e.message||'ما قدرنا ندخلك، تأكد من البيانات');
+  })
   .finally(function(){$('#liGo').textContent=signup?'إنشاء الحساب':'تسجيل الدخول'});
 };
 $('#liPass').addEventListener('keydown',function(e){if(e.key==='Enter')$('#liGo').click()});
@@ -1139,7 +1234,7 @@ $('#liPass').addEventListener('keydown',function(e){if(e.key==='Enter')$('#liGo'
 (function(){var t=localStorage.getItem('wisal_token'),u=localStorage.getItem('wisal_user');
  if(!t||!u)return;
  fetch('/api/me',{headers:{Authorization:'Bearer '+t}}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(me){
-   ME.u=me.username;ME.name=me.display_name||me.username;ME.founder=!!me.is_founder;state.myId=me.id;
+   ME.u=me.username;ME.name=me.display_name||me.username;ME.founder=!!me.is_founder;ME.is_private=!!me.is_private;state.myId=me.id;
    applyProfile(me.username);loadThreads();loadSaves();
    $('#login').classList.add('off');document.body.classList.remove('locked');
  }).catch(function(){localStorage.removeItem('wisal_token');localStorage.removeItem('wisal_user')});})();
