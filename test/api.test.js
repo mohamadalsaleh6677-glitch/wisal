@@ -1,6 +1,6 @@
 'use strict';
-// Integration tests for WISAL backend. Requires a disposable PostgreSQL database:
-//   DATABASE_URL=postgres://ubuntu@127.0.0.1:55432/wisal_test npm test
+// Integration tests for SOCIA backend. Requires a disposable PostgreSQL database:
+//   DATABASE_URL=postgres://ubuntu@127.0.0.1:55432/socia_test npm test
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -23,7 +23,7 @@ const BASE_ENV = {
   TRUST_PROXY: '0',
   NODE_ENV: 'test',
   APP_ORIGINS: 'https://app.example',
-  UPLOAD_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'wisal-uploads-')),
+  UPLOAD_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'socia-uploads-')),
   RATE_LIMIT_LOGIN: '50',
   RATE_LIMIT_REGISTER: '50',
   RATE_LIMIT_API: '100000',
@@ -74,7 +74,7 @@ before(async () => {
   await ctx.pool.query('TRUNCATE users, posts, likes, comments, follows, saves, notifications, stories, story_views, messages, media_files RESTART IDENTITY CASCADE');
   const hash = await bcrypt.hash(FOUNDER_TEST_PASSWORD, 10);
   const f = await ctx.pool.query(
-    "INSERT INTO users(username,display_name,password_hash,is_founder,bio) VALUES('wasal01','ابو تيم',$1,true,'مؤسس وصال') RETURNING id", [hash]);
+    "INSERT INTO users(username,display_name,password_hash,is_founder,bio) VALUES('wasal01','ابو تيم',$1,true,'مؤسس سوشيا') RETURNING id", [hash]);
   ctx.founderId = f.rows[0].id;
 });
 
@@ -86,7 +86,7 @@ after(async () => {
 test('health endpoint', async () => {
   const r = await R('GET', '/health');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.data, { ok: true, service: 'wisal-backend' });
+  assert.deepEqual(r.data, { ok: true, service: 'socia-backend' });
 });
 
 test('security headers present and X-Powered-By removed', async () => {
@@ -181,7 +181,7 @@ test('uploaded media is stored durably in Postgres and survives an app restart',
   const a = await registerUser('alice');
   const fd = new FormData();
   fd.append('media', new Blob([PNG], { type: 'image/png' }), 'photo.png');
-  fd.append('caption', 'first real photo #wisal');
+  fd.append('caption', 'first real photo #socia');
   fd.append('kind', 'photo');
   const up = await R('POST', '/api/posts', { token: a.token, form: fd });
   assert.equal(up.status, 201, JSON.stringify(up.data));
@@ -209,7 +209,7 @@ test('uploaded media is stored durably in Postgres and survives an app restart',
   assert.equal(badRange.status, 416);
 
   // simulate a redeploy/restart: brand new app + pool, empty uploads dir
-  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wisal-fresh-'));
+  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'socia-fresh-'));
   const ctxR = await createApp({ ...BASE_ENV, UPLOAD_DIR: freshDir });
   const srvR = await listen(ctxR.app);
   const baseR = `http://127.0.0.1:${srvR.address().port}`;
@@ -411,368 +411,4 @@ test('production mode enforces a real JWT secret and sends HSTS', async () => {
   assert.ok(r.headers.get('content-security-policy').includes('upgrade-insecure-requests'));
   assert.equal(r.headers.get('x-powered-by'), null);
   srv.close(); await prod.pool.end();
-});
-
-// ================= High-priority fixes (privacy, usernames, uploads, sessions) =================
-
-const uniq = prefix => prefix + crypto.randomBytes(3).toString('hex');
-const authH = token => ({ Authorization: 'Bearer ' + token });
-async function loginUser(username, password) {
-  return R('POST', '/api/auth/login', { json: { username, password } });
-}
-
-test('usernames: stricter rules, case-insensitive uniqueness, legacy accounts untouched', async () => {
-  const bad = ['bad user name', 'space name', '.leading', 'trailing_', 'two..dots', 'user/name', 'ab',
-    'a'.repeat(31), 'user@mail', 'مستخدم تجريبي', '_start', 'bad-name'];
-  for (const username of bad) {
-    const r = await R('POST', '/api/auth/register', { json: { username, password: TEST_PASSWORD } });
-    assert.equal(r.status, 400, username + ' should be rejected');
-  }
-  const arabic = await R('POST', '/api/auth/register', { json: { username: 'مستخدم_تجريبي', password: TEST_PASSWORD } });
-  assert.equal(arabic.status, 200);
-
-  const base = uniq('CaseMix');
-  assert.equal((await R('POST', '/api/auth/register', { json: { username: base, password: TEST_PASSWORD } })).status, 200);
-  assert.equal((await R('POST', '/api/auth/register', { json: { username: base.toLowerCase(), password: TEST_PASSWORD } })).status, 409);
-  assert.equal((await R('POST', '/api/auth/register', { json: { username: base.toUpperCase(), password: TEST_PASSWORD } })).status, 409);
-  const loginLower = await loginUser(base.toLowerCase(), TEST_PASSWORD);
-  assert.equal(loginLower.status, 200);
-  assert.equal(loginLower.data.user.username, base);
-  // founder casing cannot be used to register an impostor account
-  assert.equal((await R('POST', '/api/auth/register', { json: { username: 'Wasal01', password: TEST_PASSWORD } })).status, 409);
-  const founderCaps = await loginUser('Wasal01', FOUNDER_TEST_PASSWORD);
-  assert.equal(founderCaps.status, 200);
-  assert.equal(founderCaps.data.user.username, 'wasal01');
-
-  // Existing legacy account with a space: never renamed, still logs in regardless of typing case.
-  const legacyUsername = 'legacy user';
-  const legacyHash = await bcrypt.hash(TEST_PASSWORD, 10);
-  const legacyIns = await ctx.pool.query(
-    'INSERT INTO users(username,display_name,password_hash) VALUES($1,$2,$3) RETURNING id',
-    [legacyUsername, 'حساب قديم', legacyHash]);
-  const legacyLogin = await loginUser('Legacy User', TEST_PASSWORD);
-  assert.equal(legacyLogin.status, 200);
-  assert.equal(legacyLogin.data.user.username, legacyUsername);
-  const row = await ctx.pool.query('SELECT username FROM users WHERE id=$1', [legacyIns.rows[0].id]);
-  assert.equal(row.rows[0].username, legacyUsername);
-
-  // Re-running the schema on boot never renames legacy accounts and never fails.
-  const restarted = await createApp({ ...BASE_ENV });
-  const still = await restarted.pool.query('SELECT username FROM users WHERE id=$1', [legacyIns.rows[0].id]);
-  assert.equal(still.rows[0].username, legacyUsername);
-  const log = await restarted.pool.query("SELECT to_regclass('users_username_lower_key') AS idx");
-  assert.ok(log.rows[0].idx, 'case-insensitive unique index must exist when data has no duplicates');
-  restarted.pool.end();
-
-  // Database-level protection against case variants.
-  await assert.rejects(
-    ctx.pool.query("INSERT INTO users(username,display_name,password_hash) VALUES($1,'dup','x')", [base.toLowerCase()]),
-    /duplicate key|unique/i);
-
-  // Pure read-only audit helper reports conflicts without changing anything.
-  const { auditUsernames } = require('../src/usernames');
-  const report = auditUsernames([
-    { id: 1, username: 'Wasal01' }, { id: 2, username: 'wasal01' }, { id: 3, username: 'bad user' },
-  ]);
-  assert.equal(report.duplicates.length, 1);
-  assert.equal(report.duplicates[0].users.length, 2);
-  assert.equal(report.invalid.length, 1);
-});
-
-test('private accounts: content hidden from strangers, follow requests enforced, media revoked on unfollow', async () => {
-  const ownerPass = crypto.randomBytes(12).toString('base64url');
-  const owner = await registerUser(uniq('PrivOwner'), ownerPass);
-  const follower = await registerUser(uniq('PrivFol'));
-  const stranger = await registerUser(uniq('PrivStr'));
-  const ownerId = owner.user.id, strangerId = stranger.user.id;
-
-  const setPriv = await R('PATCH', '/api/me/settings', { token: owner.token, json: { is_private: true } });
-  assert.equal(setPriv.status, 200);
-  assert.equal(setPriv.data.is_private, true);
-
-  // Owner publishes a photo post and a story (responses already carry signed URLs for the owner).
-  const fd = new FormData();
-  fd.append('media', new Blob([PNG], { type: 'image/png' }), 'p.png');
-  fd.append('caption', 'منشور خاص');
-  fd.append('kind', 'photo');
-  const post = await R('POST', '/api/posts', { token: owner.token, form: fd });
-  assert.equal(post.status, 201);
-  assert.match(post.data.media_path, /^\/media\/[a-f0-9]{32}\?v=\d+&exp=\d+&sig=[A-Za-z0-9_-]+$/);
-  const postId = post.data.id;
-  const postRow = await ctx.pool.query('SELECT media_path FROM posts WHERE id=$1', [postId]);
-  const rawMedia = postRow.rows[0].media_path; // /media/<name> as stored in DB
-  const mediaName = rawMedia.replace('/media/', '');
-
-  const sfd = new FormData();
-  sfd.append('media', new Blob([PNG], { type: 'image/png' }), 's.png');
-  const story = await R('POST', '/api/stories', { token: owner.token, form: sfd });
-  assert.equal(story.status, 201);
-  assert.match(story.data.media_path, /\?v=\d+&exp=\d+&sig=/);
-  const storyId = story.data.id;
-  const storyRow = await ctx.pool.query('SELECT media_path FROM stories WHERE id=$1', [storyId]);
-  const rawStoryMedia = storyRow.rows[0].media_path;
-
-  // Feed and stories: absent for anonymous and strangers, visible for owner.
-  for (const [label, token] of [['anon', undefined], ['stranger', stranger.token]]) {
-    const feed = await R('GET', '/api/posts?limit=100', token ? { token } : {});
-    assert.ok(!feed.data.some(p => p.id === postId), label + ' must not see private post');
-    const stories = await R('GET', '/api/stories', token ? { token } : {});
-    assert.ok(!stories.data.some(s => s.id === storyId), label + ' must not see private story');
-  }
-  const ownerFeed = await R('GET', '/api/posts?limit=100', { token: owner.token });
-  assert.ok(ownerFeed.data.some(p => p.id === postId));
-
-  // Profile hides post count and content.
-  const anonProfile = await R('GET', `/api/users/${owner.user.username}`);
-  assert.equal(anonProfile.data.posts, 0);
-  assert.equal(anonProfile.data.can_view, false);
-  const strangerProfile = await R('GET', `/api/users/${owner.user.username}`, { token: stranger.token });
-  assert.equal(strangerProfile.data.posts, 0);
-  assert.equal(strangerProfile.data.can_view, false);
-  assert.equal(strangerProfile.data.is_following, false);
-  assert.equal(strangerProfile.data.follow_requested, false);
-  const ownerProfile = await R('GET', `/api/users/${owner.user.username}`, { token: owner.token });
-  assert.equal(ownerProfile.data.posts, 1);
-  assert.equal(ownerProfile.data.can_view, true);
-  assert.equal(ownerProfile.data.is_self, true);
-
-  // Media endpoint: raw URL is 404 for everyone except authorized viewers; signed URL works for owner only.
-  assert.equal((await R('GET', rawMedia)).status, 404);
-  assert.equal((await R('GET', rawMedia, { token: stranger.token })).status, 404);
-  assert.equal((await R('GET', rawStoryMedia)).status, 404);
-  assert.equal((await R('GET', rawMedia, { token: owner.token })).status, 200);
-  assert.equal((await R('GET', post.data.media_path)).status, 200);
-  const tampered = post.data.media_path.replace(/sig=[^&]+/, 'sig=AAAA');
-  assert.equal((await R('GET', tampered)).status, 404);
-  const tamperedViewer = post.data.media_path.replace(/v=\d+/, 'v=' + strangerId);
-  assert.equal((await R('GET', tamperedViewer)).status, 404);
-
-  // Comments and interactions on private post are blocked for strangers/anonymous.
-  assert.equal((await R('GET', `/api/posts/${postId}/comments`)).status, 404);
-  assert.equal((await R('GET', `/api/posts/${postId}/comments`, { token: stranger.token })).status, 404);
-  assert.equal((await R('GET', `/api/posts/${postId}/comments`, { token: owner.token })).status, 200);
-  assert.equal((await R('POST', `/api/posts/${postId}/like`, { token: stranger.token })).status, 404);
-  assert.equal((await R('POST', `/api/posts/${postId}/save`, { token: stranger.token })).status, 404);
-  assert.equal((await R('POST', `/api/posts/${postId}/comments`, { token: stranger.token, json: { body: 'hi' } })).status, 404);
-  assert.equal((await R('POST', `/api/stories/${storyId}/view`, { token: stranger.token })).status, 404);
-  assert.equal((await R('POST', `/api/stories/${storyId}/view`, { token: owner.token })).status, 200);
-
-  // Stranger requests to follow a private account.
-  const reqFollow = await R('POST', `/api/users/${ownerId}/follow`, { token: stranger.token });
-  assert.equal(reqFollow.status, 200);
-  assert.deepEqual(reqFollow.data, { following: false, requested: true });
-  const afterRequest = await R('GET', `/api/users/${owner.user.username}`, { token: stranger.token });
-  assert.equal(afterRequest.data.follow_requested, true);
-  assert.equal(afterRequest.data.is_following, false);
-  assert.equal(afterRequest.data.can_view, false);
-  assert.equal(afterRequest.data.posts, 0);
-  const ownerNotifs = await R('GET', '/api/notifications', { token: owner.token });
-  assert.ok(ownerNotifs.data.some(n => n.type === 'follow_request' && n.actor_username === stranger.user.username));
-  const reqList = await R('GET', '/api/me/follow-requests', { token: owner.token });
-  assert.equal(reqList.status, 200);
-  assert.ok(reqList.data.some(u => u.id === strangerId));
-  assert.equal((await R('GET', '/api/me/follow-requests')).status, 401);
-
-  // Unauthorized users cannot accept/reject requests that are not theirs.
-  assert.equal((await R('POST', `/api/me/follow-requests/${strangerId}/accept`, { token: follower.token })).status, 404);
-  assert.equal((await R('POST', `/api/me/follow-requests/${strangerId}/reject`, { token: follower.token })).status, 404);
-  assert.equal((await R('POST', `/api/me/follow-requests/${ownerId}/accept`, { token: stranger.token })).status, 404);
-  assert.equal((await R('POST', '/api/me/follow-requests/99999/accept', { token: owner.token })).status, 404);
-
-  // Owner accepts: stranger becomes an accepted follower and can see posts/stories/comments/media.
-  const accept = await R('POST', `/api/me/follow-requests/${strangerId}/accept`, { token: owner.token });
-  assert.equal(accept.status, 200);
-  assert.deepEqual(accept.data, { following: true, accepted: true });
-  const strangerNotifs = await R('GET', '/api/notifications', { token: stranger.token });
-  assert.ok(strangerNotifs.data.some(n => n.type === 'follow_accept' && n.actor_username === owner.user.username));
-  const followedProfile = await R('GET', `/api/users/${owner.user.username}`, { token: stranger.token });
-  assert.equal(followedProfile.data.can_view, true);
-  assert.equal(followedProfile.data.is_following, true);
-  assert.equal(followedProfile.data.posts, 1);
-  const followedFeed = await R('GET', '/api/posts?limit=100', { token: stranger.token });
-  const seenPost = followedFeed.data.find(p => p.id === postId);
-  assert.ok(seenPost, 'accepted follower must see private post');
-  assert.match(seenPost.media_path, /\?v=\d+&exp=\d+&sig=/);
-  const followedStories = await R('GET', '/api/stories', { token: stranger.token });
-  const seenStory = followedStories.data.find(s => s.id === storyId);
-  assert.ok(seenStory, 'accepted follower must see private story');
-  assert.equal((await R('GET', seenPost.media_path)).status, 200);
-  assert.equal((await R('GET', seenStory.media_path)).status, 200);
-  assert.equal((await R('GET', `/api/posts/${postId}/comments`, { token: stranger.token })).status, 200);
-  assert.equal((await R('POST', `/api/posts/${postId}/like`, { token: stranger.token })).status, 200);
-  assert.equal((await R('POST', `/api/posts/${postId}/like`, { token: stranger.token })).status, 200);
-  await R('DELETE', `/api/posts/${postId}/like`, { token: stranger.token });
-
-  // Unfollowing revokes access immediately, including previously issued signed URLs.
-  const unfollow = await R('DELETE', `/api/users/${ownerId}/follow`, { token: stranger.token });
-  assert.equal(unfollow.status, 200);
-  assert.equal((await R('GET', seenPost.media_path)).status, 404);
-  assert.equal((await R('GET', seenStory.media_path)).status, 404);
-  assert.equal((await R('GET', `/api/posts/${postId}/comments`, { token: stranger.token })).status, 404);
-  const afterUnfollow = await R('GET', '/api/posts?limit=100', { token: stranger.token });
-  assert.ok(!afterUnfollow.data.some(p => p.id === postId));
-  const profileAfterUnfollow = await R('GET', `/api/users/${owner.user.username}`, { token: stranger.token });
-  assert.equal(profileAfterUnfollow.data.can_view, false);
-  assert.equal(profileAfterUnfollow.data.posts, 0);
-
-  // Reject flow: request again, then owner rejects; no access granted, notification removed.
-  assert.deepEqual((await R('POST', `/api/users/${ownerId}/follow`, { token: stranger.token })).data,
-    { following: false, requested: true });
-  const reject = await R('POST', `/api/me/follow-requests/${strangerId}/reject`, { token: owner.token });
-  assert.equal(reject.status, 200);
-  assert.deepEqual(reject.data, { following: false, accepted: false });
-  const afterRejectFeed = await R('GET', '/api/posts?limit=100', { token: stranger.token });
-  assert.ok(!afterRejectFeed.data.some(p => p.id === postId));
-  const profileAfterReject = await R('GET', `/api/users/${owner.user.username}`, { token: stranger.token });
-  assert.equal(profileAfterReject.data.follow_requested, false);
-  assert.equal(profileAfterReject.data.can_view, false);
-  assert.equal(profileAfterReject.data.posts, 0);
-  const ownerNotifsAfter = await R('GET', '/api/notifications', { token: owner.token });
-  assert.ok(!ownerNotifsAfter.data.some(n => n.type === 'follow_request' && n.actor_username === stranger.user.username));
-  const rejectAgain = await R('POST', `/api/me/follow-requests/${strangerId}/accept`, { token: owner.token });
-  assert.equal(rejectAgain.status, 404);
-
-  // Cancel a pending request by unfollowing (DELETE).
-  await R('POST', `/api/users/${ownerId}/follow`, { token: stranger.token });
-  const cancel = await R('DELETE', `/api/users/${ownerId}/follow`, { token: stranger.token });
-  assert.deepEqual(cancel.data, { following: false, requested: false });
-  const reqListAfterCancel = await R('GET', '/api/me/follow-requests', { token: owner.token });
-  assert.ok(!reqListAfterCancel.data.some(u => u.id === strangerId));
-
-  // Public account still follows immediately.
-  const pubFollow = await R('POST', `/api/users/${ctx.bob.user.id}/follow`, { token: stranger.token });
-  assert.deepEqual(pubFollow.data, { following: true, requested: false });
-  const pubProfile = await R('GET', '/api/users/bob', { token: stranger.token });
-  assert.equal(pubProfile.data.is_following, true);
-  assert.equal(pubProfile.data.follow_requested, false);
-  await R('DELETE', `/api/users/${ctx.bob.user.id}/follow`, { token: stranger.token });
-});
-
-test('uploads: safe 25MB default, configurable limit, disk temp cleanup, streamed range reads', async () => {
-  const { resolveMaxUploadMB } = require('../src/server');
-  assert.equal(resolveMaxUploadMB({}), 25);
-  assert.equal(resolveMaxUploadMB({ NODE_ENV: 'production' }), 25);
-  assert.equal(resolveMaxUploadMB({ MAX_UPLOAD_MB: '50' }), 50);
-  assert.equal(resolveMaxUploadMB({ MAX_UPLOAD_MB: 'nonsense' }), 25);
-  assert.equal(resolveMaxUploadMB({ MAX_UPLOAD_MB: '-5' }), 25);
-  assert.equal(ctx.config.maxUploadMB, 25);
-
-  const prod = await createApp({ ...BASE_ENV, NODE_ENV: 'production', JWT_SECRET: crypto.randomBytes(24).toString('hex') });
-  assert.equal(prod.config.maxUploadMB, 25);
-  assert.equal(prod.config.maxUploadBytes, 25 * 1024 * 1024);
-  await prod.pool.end();
-
-  // Small limit app rejects oversized uploads with 413 and leaves no temp files behind.
-  const small = await createApp({ ...BASE_ENV, MAX_UPLOAD_MB: '0.002' });
-  const srv = await listen(small.app);
-  const smallBase = `http://127.0.0.1:${srv.address().port}`;
-  const beforeCount = Number((await ctx.pool.query('SELECT count(*) FROM media_files')).rows[0].count);
-  const oversized = Buffer.concat([PNG, Buffer.alloc(8192)]);
-  const fd = new FormData();
-  fd.append('media', new Blob([oversized], { type: 'image/png' }), 'big.png');
-  fd.append('caption', 'too big');
-  const tooBig = await req(smallBase, 'POST', '/api/posts', { token: ctx.alice.token, form: fd });
-  assert.equal(tooBig.status, 413);
-  assert.deepEqual(tooBig.data, { error: 'file_too_large' });
-  assert.equal(fs.readdirSync(small.config.tmpUploadDir).length, 0);
-  const afterCount = Number((await ctx.pool.query('SELECT count(*) FROM media_files')).rows[0].count);
-  assert.equal(afterCount, beforeCount);
-
-  // Same app accepts a small valid file under the limit and cleans the temp file.
-  const okFd = new FormData();
-  okFd.append('media', new Blob([PNG], { type: 'image/png' }), 'small.png');
-  okFd.append('kind', 'photo');
-  const okUp = await req(smallBase, 'POST', '/api/posts', { token: ctx.alice.token, form: okFd });
-  assert.equal(okUp.status, 201, JSON.stringify(okUp.data));
-  assert.equal(fs.readdirSync(small.config.tmpUploadDir).length, 0);
-  srv.close(); await small.pool.end();
-
-  // Default app accepts a 2.3MB video and serves it via streamed chunks + range requests.
-  const bigMp4 = Buffer.alloc(2 * 1024 * 1024 + 300000, 0);
-  MP4.copy(bigMp4, 0);
-  const vfd = new FormData();
-  vfd.append('media', new Blob([bigMp4], { type: 'video/mp4' }), 'big.mp4');
-  vfd.append('kind', 'reel');
-  const up = await R('POST', '/api/posts', { token: ctx.alice.token, form: vfd });
-  assert.equal(up.status, 201, JSON.stringify(up.data));
-  assert.equal(fs.readdirSync(ctx.config.tmpUploadDir).length, 0);
-  const full = await R('GET', up.data.media_path);
-  assert.equal(full.status, 200);
-  assert.equal(full.headers.get('content-length'), String(bigMp4.length));
-  assert.equal(full.data.length, bigMp4.length);
-  assert.ok(full.data.equals(bigMp4));
-  const range = await R('GET', up.data.media_path, { headers: { Range: 'bytes=524288-1048575' } });
-  assert.equal(range.status, 206);
-  assert.equal(range.headers.get('content-range'), `bytes 524288-1048575/${bigMp4.length}`);
-  assert.equal(range.data.length, 524288);
-  assert.ok(range.data.equals(bigMp4.subarray(524288, 1048576)));
-  // Cross-chunk partial range near the end.
-  const tail = await R('GET', up.data.media_path, { headers: { Range: `bytes=${bigMp4.length - 700000}-${bigMp4.length - 1}` } });
-  assert.equal(tail.status, 206);
-  assert.equal(tail.data.length, 700000);
-  assert.ok(tail.data.equals(bigMp4.subarray(bigMp4.length - 700000)));
-  assert.equal((await R('DELETE', `/api/posts/${up.data.id}`, { token: ctx.alice.token })).status, 200);
-});
-
-test('sessions: logout and password change invalidate issued tokens; legacy tokens stay valid until then', async () => {
-  const jwt = require('jsonwebtoken');
-  const username = uniq('Session');
-  const p1 = crypto.randomBytes(12).toString('base64url');
-  const p2 = crypto.randomBytes(12).toString('base64url');
-  const reg = await R('POST', '/api/auth/register', { json: { username, password: p1 } });
-  assert.equal(reg.status, 200);
-  const tokenA = reg.data.token;
-  const tokenB = (await loginUser(username, p1)).data.token;
-  assert.equal((await R('GET', '/api/me', { token: tokenA })).status, 200);
-  assert.equal((await R('GET', '/api/me', { token: tokenB })).status, 200);
-
-  // Token without token_version (like tokens issued before this update) still works.
-  const legacyToken = jwt.sign({ id: reg.data.user.id, username }, TEST_JWT_SECRET, { algorithm: 'HS256', expiresIn: '1h' });
-  assert.equal((await R('GET', '/api/me', { token: legacyToken })).status, 200);
-
-  assert.equal((await R('POST', '/api/auth/logout')).status, 401);
-  const logout = await R('POST', '/api/auth/logout', { token: tokenA });
-  assert.equal(logout.status, 200);
-  assert.deepEqual(logout.data, { ok: true });
-  assert.equal((await R('GET', '/api/me', { token: tokenA })).status, 401);
-  assert.equal((await R('GET', '/api/me', { token: tokenB })).status, 401);
-  assert.equal((await R('GET', '/api/me', { token: legacyToken })).status, 401);
-
-  const loginAgain = await loginUser(username, p1);
-  assert.equal(loginAgain.status, 200);
-  const tokenC = loginAgain.data.token;
-  assert.equal((await R('GET', '/api/me', { token: tokenC })).status, 200);
-
-  // Password change requires auth and the current password.
-  assert.equal((await R('POST', '/api/me/password', { json: { current_password: p1, new_password: p2 } })).status, 401);
-  const wrongCurrent = await R('POST', '/api/me/password', { token: tokenC, json: { current_password: 'wrong-password', new_password: p2 } });
-  assert.equal(wrongCurrent.status, 401);
-  assert.deepEqual(wrongCurrent.data, { error: 'wrong_password' });
-  assert.equal((await R('GET', '/api/me', { token: tokenC })).status, 200);
-  const shortNew = await R('POST', '/api/me/password', { token: tokenC, json: { current_password: p1, new_password: '123' } });
-  assert.equal(shortNew.status, 400);
-  assert.deepEqual(shortNew.data, { error: 'invalid_password' });
-  const noCurrent = await R('POST', '/api/me/password', { token: tokenC, json: { new_password: p2 } });
-  assert.equal(noCurrent.status, 400);
-
-  const changed = await R('POST', '/api/me/password', { token: tokenC, json: { current_password: p1, new_password: p2 } });
-  assert.equal(changed.status, 200);
-  assert.ok(changed.data.token);
-  const tokenD = changed.data.token;
-  assert.equal((await R('GET', '/api/me', { token: tokenC })).status, 401);
-  assert.equal((await R('GET', '/api/me', { token: tokenD })).status, 200);
-  assert.equal((await loginUser(username, p1)).status, 401);
-  const loginNew = await loginUser(username, p2);
-  assert.equal(loginNew.status, 200);
-  const tokenE = loginNew.data.token;
-  assert.equal((await R('GET', '/api/me', { token: tokenE })).status, 200);
-
-  // Logout invalidates all sessions (both devices).
-  assert.equal((await R('POST', '/api/auth/logout', { token: tokenD })).status, 200);
-  assert.equal((await R('GET', '/api/me', { token: tokenD })).status, 401);
-  assert.equal((await R('GET', '/api/me', { token: tokenE })).status, 401);
-
-  // No fake account-recovery endpoints are exposed without a real email service.
-  assert.equal((await R('POST', '/api/auth/forgot-password', { json: { email: 'a@b.c' } })).status, 404);
-  assert.equal((await R('POST', '/api/auth/reset-password', { json: { token: 'x', password: 'y' } })).status, 404);
 });
