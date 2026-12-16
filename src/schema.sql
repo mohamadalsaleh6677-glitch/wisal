@@ -1,3 +1,4 @@
+-- WISAL database schema. Every statement is idempotent: it runs safely on every boot.
 CREATE TABLE IF NOT EXISTS users(
  id SERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT,
  password_hash TEXT NOT NULL, avatar_url TEXT, bio TEXT DEFAULT '',
@@ -31,3 +32,29 @@ CREATE TABLE IF NOT EXISTS notifications(
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_private BOOLEAN DEFAULT FALSE;
 CREATE TABLE IF NOT EXISTS stories(id TEXT PRIMARY KEY,user_id INT REFERENCES users(id),media_path TEXT,created_at TIMESTAMPTZ DEFAULT now());
 CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,from_id INT,to_id INT,body TEXT,created_at TIMESTAMPTZ DEFAULT now());
+
+-- Durable media store (used when STORAGE_DRIVER=db, the default when no S3 bucket is configured).
+CREATE TABLE IF NOT EXISTS media_files(
+ name TEXT PRIMARY KEY,
+ user_id INT REFERENCES users(id) ON DELETE SET NULL,
+ content_type TEXT NOT NULL,
+ size BIGINT NOT NULL,
+ data BYTEA NOT NULL,
+ created_at TIMESTAMPTZ DEFAULT now());
+ALTER TABLE stories ADD COLUMN IF NOT EXISTS content_type TEXT;
+CREATE TABLE IF NOT EXISTS story_views(
+ story_id TEXT REFERENCES stories(id) ON DELETE CASCADE,
+ user_id INT REFERENCES users(id) ON DELETE CASCADE,
+ viewed_at TIMESTAMPTZ DEFAULT now(),
+ PRIMARY KEY(story_id,user_id));
+
+CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id);
+CREATE INDEX IF NOT EXISTS idx_likes_post ON likes(post_id);
+CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id);
+CREATE INDEX IF NOT EXISTS idx_saves_user ON saves(user_id);
+CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following_id);
+CREATE INDEX IF NOT EXISTS idx_messages_from ON messages(from_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_to ON messages(to_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stories_created ON stories(created_at DESC);
