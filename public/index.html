@@ -579,7 +579,7 @@ function showStory(){
   if(/\.(mp4|mov|webm)$/i.test(st.media_path)){v.style.display='';v.src=st.media_path;v.currentTime=0;v.play().catch(function(){})}
   else{v.pause();v.removeAttribute('src');v.poster=st.media_path}
   var av=$('#sAv');av.textContent=(st.username||'و')[0];
-  $('#sName').textContent=st.username;$('#sTime').textContent=timeAgo(new Date(Date.now()-(sPos+1)*3600000));
+  $('#sName').textContent=st.username;$('#sTime').textContent=timeAgo(new Date(Date.now()-(REAL_STORIES.length-sPos)*3600000));
   $('#sReplyIn').placeholder='رد على '+st.username+'…';
   $('#sProg').innerHTML=REAL_STORIES.map(function(_,k){return '<i><b style="width:'+(k<sPos?100:0)+'%"></b></i>'}).join('');
   var bar=$$('#sProg b')[sPos];var t0=Date.now();
