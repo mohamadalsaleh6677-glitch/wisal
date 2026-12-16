@@ -30,6 +30,19 @@ class HttpError extends Error {
 }
 const ah = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const str = v => (typeof v === 'string' ? v : '');
+// Usernames are matched case-insensitively and tolerate common mobile-keyboard variants:
+// Arabic-Indic/Persian digits, invisible bidi/zero-width marks and compatibility forms.
+// Passwords are NEVER normalized — they are compared exactly as typed.
+const USERNAME_DIGITS = '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹';
+const USERNAME_INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const normalizeUsername = v => str(v).normalize('NFKC')
+  .replace(/[٠-٩۰-۹]/g, ch => String(USERNAME_DIGITS.indexOf(ch) % 10))
+  .replace(USERNAME_INVISIBLE_RE, '')
+  .trim();
+// SQL expression for the case-insensitive fallback; translate() also handles legacy rows that stored
+// Arabic-Indic/Persian digits before registration normalized them.
+const USERNAME_DIGITS_SQL = `translate(username, '${USERNAME_DIGITS}', '01234567890123456789')`;
+const USERNAME_CI_MATCH_SQL = `(lower(username)=$1 OR lower(${USERNAME_DIGITS_SQL})=$1)`;
 const int = (v, def) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : def; };
 
 function parseRange(header, size) {
@@ -301,7 +314,7 @@ async function createApp(env = process.env) {
   // ---- auth ----
   app.post('/api/auth/register', registerLimiter, ah(async (req, res) => {
     const b = req.body || {};
-    const username = str(b.username).trim();
+    const username = normalizeUsername(b.username);
     const password = str(b.password);
     const display_name = str(b.display_name).trim().slice(0, 60) || username;
     if (!USERNAME_RE.test(username)) return res.status(400).json({ error: 'invalid username' });
@@ -314,31 +327,54 @@ async function createApp(env = process.env) {
     const settings = await loadSettings(pool);
     if (!settings.registration_open) return res.status(403).json({ error: 'registration_closed' });
     const hash = await bcrypt.hash(password, 12);
+    const usernameKey = username.toLowerCase();
+    const client = await pool.connect();
     try {
-      const { rows } = await pool.query(
+      await client.query('BEGIN');
+      // Serialize registrations that differ only by letter casing so one username maps to one account.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['username:' + usernameKey]);
+      const dup = await client.query(`SELECT 1 FROM users WHERE ${USERNAME_CI_MATCH_SQL} LIMIT 1`, [usernameKey]);
+      if (dup.rows[0]) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'username taken' }); }
+      const { rows } = await client.query(
         'INSERT INTO users(username,display_name,password_hash,is_private) VALUES($1,$2,$3,$4) RETURNING *',
         [username, display_name, hash, !!settings.default_is_private]);
+      await client.query('COMMIT');
       res.json({ token: sign(rows[0]), user: pub(rows[0]) });
     } catch (e) {
+      try { await client.query('ROLLBACK'); } catch (_) { /* connection already closed */ }
       if (e.code === '23505') return res.status(409).json({ error: 'username taken' });
       throw e;
+    } finally {
+      client.release();
     }
   }));
 
   const DUMMY_HASH = bcrypt.hashSync('socia-dummy-password', 10);
   app.post('/api/auth/login', loginLimiter, ah(async (req, res) => {
     const b = req.body || {};
-    const username = str(b.username).trim();
-    const password = str(b.password);
-    // The founder account is a normal password-protected account now; only its casing is normalized.
-    const uname = /^wasal01$/i.test(username) ? 'wasal01' : username;
-    const { rows } = await pool.query('SELECT * FROM users WHERE username=$1', [uname]);
-    const ok = await bcrypt.compare(password, rows[0] ? rows[0].password_hash : DUMMY_HASH);
-    if (!rows[0] || !ok) return res.status(401).json({ error: 'invalid login' });
-    if (rows[0].moderation_status && rows[0].moderation_status !== 'active') {
-      return res.status(403).json({ error: rows[0].moderation_status === 'banned' ? 'account_banned' : 'account_disabled' });
+    const username = normalizeUsername(b.username);
+    const password = str(b.password); // exact bytes, never trimmed/lowercased
+    // 1) Prefer an exact username match (keeps legacy accounts that differ only by case deterministic).
+    let { rows: candidates } = await pool.query('SELECT * FROM users WHERE username=$1', [username]);
+    // 2) Fall back to a case-insensitive match, also normalizing digits stored by older registrations.
+    if (!candidates.length && username) {
+      ({ rows: candidates } = await pool.query(
+        `SELECT * FROM users WHERE ${USERNAME_CI_MATCH_SQL} ORDER BY id ASC`, [username.toLowerCase()]));
     }
-    res.json({ token: sign(rows[0]), user: pub(rows[0]) });
+    let user = null;
+    if (candidates.length) {
+      // If legacy data contains two usernames differing only by case, the password identifies the account.
+      for (const c of candidates) {
+        if (await bcrypt.compare(password, c.password_hash)) { user = c; break; }
+      }
+    } else {
+      await bcrypt.compare(password, DUMMY_HASH); // constant-ish timing for unknown usernames
+    }
+    if (!user) return res.status(401).json({ error: 'invalid login' });
+    if (user.moderation_status && user.moderation_status !== 'active') {
+      return res.status(403).json({ error: user.moderation_status === 'banned' ? 'account_banned' : 'account_disabled' });
+    }
+    res.json({ token: sign(user), user: pub(user) });
   }));
   // NOTE: the legacy password-less /api/auth/founder endpoint was removed on purpose (security fix).
 

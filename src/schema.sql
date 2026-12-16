@@ -346,3 +346,4 @@ CREATE TABLE IF NOT EXISTS user_blocks(
   CHECK(blocker_id <> blocked_id));
 CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON user_blocks(blocked_id);
 CREATE INDEX IF NOT EXISTS idx_follows_status ON follows(following_id, status);
+CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users (lower(username));
