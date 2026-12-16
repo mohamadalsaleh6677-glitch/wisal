@@ -1,0 +1,749 @@
+/* SOCIA ADMIN — client. Talks only to /api/admin/* with a separate admin session token. */
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var esc = function (v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
+  var fmt = function (n) { return Number(n || 0).toLocaleString(document.documentElement.lang === 'ar' ? 'ar-EG' : 'en-US'); };
+  var dt = function (s) { if (!s) return '—'; try { return new Date(s).toLocaleString(document.documentElement.lang === 'ar' ? 'ar' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch (e) { return String(s); } };
+
+  var I18N = window.SOCIA_ADMIN_I18N || { ar: {}, en: {} };
+  var lang = (function () { try { return localStorage.getItem('socia_admin_lang') === 'en' ? 'en' : 'ar'; } catch (e) { return 'ar'; } })();
+  var t = function (k) { return (I18N[lang] && I18N[lang][k]) || I18N.ar[k] || k; };
+
+  var token = null, ME = null, ALL_PERMS = [], ROLE_PERMS = {}, ROLES = [];
+  var cur = 'dashboard', contentTab = 'posts', pages = { users: 0, content: 0, audit: 0 };
+  try { token = sessionStorage.getItem('socia_admin_token'); } catch (e) {}
+  var can = function (p) { return ME && (ME.role === 'owner' || (ME.permissions || []).indexOf(p) >= 0); };
+
+  function toast(msg, err) {
+    var el = $('#toast'); el.querySelector('span').textContent = msg; el.classList.toggle('err', !!err); el.classList.add('on');
+    clearTimeout(toast._t); toast._t = setTimeout(function () { el.classList.remove('on'); }, 2400);
+  }
+  function api(path, method, body) {
+    var headers = {};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    var opts = { method: method || 'GET', headers: headers };
+    if (body !== undefined && body !== null) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+    return fetch('/api/admin' + path, opts).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        if (r.status === 401 && path.indexOf('/auth/login') !== 0 && path.indexOf('/auth/2fa') !== 0 && path !== '/auth/2fa') { doLogout(true); }
+        if (!r.ok) { var e = new Error((d && d.error) || ('http_' + r.status)); e.status = r.status; e.code = d && d.error; throw e; }
+        return d;
+      });
+    });
+  }
+  function apiErr(e) {
+    var map = { invalid_credentials: t('errLogin'), invalid_code: t('errCode'), account_locked: t('errLocked'), account_disabled: t('errDisabled'), forbidden: t('errForbidden'), username_taken: t('usernameTaken'), weak_password: t('weakPassword'), invalid_username: t('invalidUsername'), protected_account: t('protectedAccount'), cannot_modify_owner: t('adminGuardOwner'), cannot_delete_owner: t('adminGuardOwner') };
+    toast(map[e && e.code] || t('errGeneric'), true);
+  }
+
+  /* ---------------- language ---------------- */
+  function applyLang() {
+    var html = document.documentElement; html.lang = lang; html.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    $$('[data-i18n]').forEach(function (el) { el.textContent = t(el.getAttribute('data-i18n')); });
+    $$('[data-i18n-ph]').forEach(function (el) { el.setAttribute('placeholder', t(el.getAttribute('data-i18n-ph'))); });
+    $('#langLbl').textContent = lang === 'ar' ? 'EN' : 'ع';
+    $('#loginLang').textContent = lang === 'ar' ? 'English' : 'العربية';
+    if (ME) { renderNav(); renderSectionTitle(); load(cur); }
+  }
+  function toggleLang() { lang = lang === 'ar' ? 'en' : 'ar'; try { localStorage.setItem('socia_admin_lang', lang); } catch (e) {} applyLang(); }
+  $('#langBtn').addEventListener('click', toggleLang);
+  $('#loginLang').addEventListener('click', toggleLang);
+  $('#toSite').addEventListener('click', function () { location.href = '/'; });
+
+  /* ---------------- login ---------------- */
+  function loginErr(msg) { var el = $('#loginErr'); el.textContent = msg; el.classList.toggle('hidden', !msg); }
+  var challenge = null;
+  $('#step1').addEventListener('submit', function (e) {
+    e.preventDefault(); loginErr('');
+    var btn = $('#adLoginBtn'); btn.disabled = true;
+    fetch('/api/admin/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: $('#adUser').value.trim(), password: $('#adPass').value }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); })
+      .then(function (res) {
+        btn.disabled = false;
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 423) return loginErr(t('errLocked'));
+          if (res.d.error === 'account_disabled') return loginErr(t('errDisabled'));
+          return loginErr(t('errLogin'));
+        }
+        if (res.d.twofa) { challenge = res.d.challenge; $('#step1').classList.add('hidden'); $('#step2').classList.remove('hidden'); $('#adPass').value = ''; $('#adCode').focus(); return; }
+        enter(res.d.token, res.d.admin);
+      })
+      .catch(function () { btn.disabled = false; loginErr(t('errNetwork')); });
+  });
+  $('#step2').addEventListener('submit', function (e) {
+    e.preventDefault(); loginErr('');
+    var btn = $('#ad2faBtn'); btn.disabled = true;
+    fetch('/api/admin/auth/2fa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challenge: challenge, code: $('#adCode').value.trim() }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, d: d }; }); })
+      .then(function (res) {
+        btn.disabled = false;
+        if (!res.ok) return loginErr(res.d.error === 'invalid_code' ? t('errCode') : t('errLogin'));
+        enter(res.d.token, res.d.admin);
+      })
+      .catch(function () { btn.disabled = false; loginErr(t('errNetwork')); });
+  });
+  $('#backBtn').addEventListener('click', function () { challenge = null; $('#step2').classList.add('hidden'); $('#step1').classList.remove('hidden'); loginErr(''); });
+  function enter(tok, admin) {
+    token = tok; ME = admin; try { sessionStorage.setItem('socia_admin_token', tok); } catch (e) {}
+    $('#adCode').value = ''; $('#login').classList.add('hidden'); $('#shell').classList.remove('hidden');
+    ALL_PERMS = (ME.permissions || []).slice();
+    $('#adName').textContent = ME.display_name || ME.username;
+    refreshWho();
+    $('#adAv').textContent = (ME.username || 'S').slice(0, 1).toUpperCase();
+    renderNav(); go(can('dashboard.view') ? 'dashboard' : firstAllowed());
+  }
+  function refreshWho() { $('#adRole').textContent = t('role_' + ME.role) + (ME.totp_enabled ? ' · 2FA ✓' : ''); }
+  function firstAllowed() { var n = NAV.filter(function (x) { return can(x.perm); })[0]; return n ? n.id : 'dashboard'; }
+  function doLogout(silent) {
+    if (token) fetch('/api/admin/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }).catch(function () {});
+    token = null; ME = null; try { sessionStorage.removeItem('socia_admin_token'); } catch (e) {}
+    $('#shell').classList.add('hidden'); $('#login').classList.remove('hidden'); $('#step1').classList.remove('hidden'); $('#step2').classList.add('hidden');
+    if (!silent) loginErr('');
+  }
+  $('#logoutBtn').addEventListener('click', function () { doLogout(); });
+
+  /* ---------------- navigation ---------------- */
+  var ICO = {
+    dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>',
+    users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.2 2.7-5.5 6-5.5s6 2.3 6 5.5"/><path d="M16 5.2a3 3 0 010 5.6M18 20c0-2.3-.7-4-1.8-5"/></svg>',
+    content: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 10h18M8 4v16"/></svg>',
+    reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 21V4h9l-1.2 3H19l-1.5 4L19 15h-9l-1-3H5"/></svg>',
+    communities: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17M12 3c-3 3-3 15 0 18M12 3c3 3 3 15 0 18"/></svg>',
+    admins: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><circle cx="12" cy="10.5" r="2"/><path d="M8.5 16c.7-1.3 2-2 3.5-2s2.8.7 3.5 2"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.6 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.6-1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>',
+    audit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 3h10a2 2 0 012 2v16l-3-2-3 2-3-2-3 2V5a2 2 0 012-2z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>',
+    economy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2" fill="currentColor" stroke="none"/></svg>'
+    ,moderation: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><path d="M9 11l2 2 4-4"/></svg>'
+  };
+  var NAV = [
+    { id: 'dashboard', perm: 'dashboard.view', key: 'navDashboard' }, { id: 'users', perm: 'users.view', key: 'navUsers' },
+    { id: 'content', perm: 'content.view', key: 'navContent' }, { id: 'moderation', perm: 'content.view', key: 'navModeration' }, { id: 'reports', perm: 'reports.view', key: 'navReports' },
+    { id: 'communities', perm: 'communities.view', key: 'navCommunities' }, { id: 'admins', perm: 'admins.view', key: 'navAdmins' },
+    { id: 'settings', perm: 'settings.view', key: 'navSettings' }, { id: 'audit', perm: 'audit.view', key: 'navAudit' },
+    { id: 'economy', perm: 'economy.view', key: 'navEconomy', gold: true }
+  ];
+  function renderNav() {
+    $('#nav').innerHTML = NAV.filter(function (n) { return can(n.perm); }).map(function (n) {
+      return '<button class="navbtn' + (cur === n.id ? ' on' : '') + '" type="button" data-sec="' + n.id + '">' + ICO[n.id] + '<span' + (n.gold ? ' class="gold"' : '') + '>' + esc(t(n.key)) + '</span></button>';
+    }).join('');
+  }
+  function renderSectionTitle() { var n = NAV.filter(function (x) { return x.id === cur; })[0]; $('#secTitle').textContent = n ? t(n.key) : 'SOCIA ADMIN'; }
+  function go(sec) {
+    var def = NAV.filter(function (x) { return x.id === sec; })[0];
+    if (!def || !can(def.perm)) sec = firstAllowed();
+    cur = sec; renderNav(); renderSectionTitle();
+    $$('.sec').forEach(function (s) { s.classList.toggle('on', s.id === 'sec-' + sec); });
+    closeSide(); load(sec);
+  }
+  $('#nav').addEventListener('click', function (e) { var b = e.target.closest('[data-sec]'); if (b) go(b.getAttribute('data-sec')); });
+  function closeSide() { $('#side').classList.remove('open'); $('#scrim').classList.remove('on'); }
+  $('#menuBtn').addEventListener('click', function () { $('#side').classList.add('open'); $('#scrim').classList.add('on'); });
+  $('#scrim').addEventListener('click', closeSide);
+
+  /* ---------------- confirm modal ---------------- */
+  var confirmCb = null;
+  function askConfirm(opts) {
+    return new Promise(function (resolve) {
+      $('#confirmTitle').textContent = opts.title || t('confirmTitleDefault');
+      $('#confirmText').textContent = opts.text || '';
+      $('#confirmOk').textContent = opts.ok || t('confirm'); $('#confirmOk').className = 'btn ' + (opts.danger === false ? 'primary' : 'danger');
+      $('#confirmReasonWrap').classList.toggle('hidden', !opts.reason);
+      $('#confirmReason').value = '';
+      $('#confirmModal').classList.add('on');
+      confirmCb = function (ok) { $('#confirmModal').classList.remove('on'); confirmCb = null; resolve(ok ? { reason: $('#confirmReason').value.trim() } : null); };
+    });
+  }
+  $('#confirmOk').addEventListener('click', function () { if (confirmCb) confirmCb(true); });
+  $('#confirmCancel').addEventListener('click', function () { if (confirmCb) confirmCb(false); });
+  $('#confirmModal').addEventListener('click', function (e) { if (e.target === this && confirmCb) confirmCb(false); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { if (confirmCb) confirmCb(false); $$('.modal.on').forEach(function (m) { m.classList.remove('on'); }); closeSide(); }
+  });
+
+  /* ---------------- loaders ---------------- */
+  function load(sec) {
+    if (sec === 'dashboard') loadDashboard();
+    else if (sec === 'users') loadUsers(true);
+    else if (sec === 'content') loadContent(true);
+    else if (sec === 'moderation') loadModeration();
+    else if (sec === 'reports') loadReports();
+    else if (sec === 'communities') loadCommunities();
+    else if (sec === 'admins') loadAdmins();
+    else if (sec === 'settings') loadSettings();
+    else if (sec === 'audit') loadAudit(true);
+    else if (sec === 'economy') loadEconomy();
+  }
+  function loading(el) { el.innerHTML = '<div class="loading">' + esc(t('loading')) + '</div>'; }
+  function empty(el) { el.innerHTML = '<div class="empty">' + esc(t('empty')) + '</div>'; }
+  function statusPill(s) { return '<span class="pill ' + (s === 'active' ? 'ok' : s === 'banned' ? 'err' : 'warn') + '">' + esc(t(s === 'active' ? 'stActive' : s === 'banned' ? 'stBanned' : 'stDisabled')) + '</span>'; }
+
+  function loadDashboard() {
+    if (can('dashboard.view')) api('/stats').then(function (d) {
+      var cards = [
+        ['statUsers', d.users.total, 'vio'], ['statActive', d.users.active, ''], ['statNew', d.users.new_7d, 'gold'],
+        ['statPosts', d.posts.total, ''], ['statReels', d.posts.reels, 'vio'], ['statStories', d.stories.active24, 'gold'],
+        ['statComments', d.comments, ''], ['statMessages', d.messages, ''], ['statLikes', d.likes, ''], ['statReports', d.reports_open, d.reports_open ? 'gold' : ''],
+        ['statModPending', (d.moderation && d.moderation.pending) || 0, d.moderation && d.moderation.pending ? 'gold' : ''], ['statModAppeals', (d.moderation && d.moderation.appeals_open) || 0, d.moderation && d.moderation.appeals_open ? 'gold' : '']
+      ];
+      $('#statCards').innerHTML = cards.map(function (c) {
+        return '<div class="stat ' + c[2] + '"><div class="k">' + esc(t(c[0])) + '</div><div class="v">' + fmt(c[1]) + '</div></div>';
+      }).join('');
+      var maxU = Math.max.apply(null, d.signups.map(function (x) { return Math.max(x.users, x.posts); }).concat([1]));
+      $('#signupChart').innerHTML = d.signups.map(function (x) {
+        var day = String(x.day).slice(5);
+        return '<div class="b"><i style="height:' + Math.max(3, Math.round(x.users / maxU * 100)) + '%;min-height:3px"></i><i style="height:' + Math.max(3, Math.round(x.posts / maxU * 100)) + '%;min-height:3px;background:linear-gradient(180deg,#F3D9A4,#8a6428)"></i><em>' + esc(day) + '</em></div>';
+      }).join('');
+      $('#dashEconomy').innerHTML =
+        '<div class="kv"><span>' + esc(t('navEconomy')) + '</span><b>' + (d.economy.master ? '<span class="pill warn">ON</span>' : '<span class="pill err">' + esc(t('notEffective')) + '</span>') + '</b></div>' +
+        '<div class="kv"><span>' + esc(t('flagsTitle')) + '</span><b>' + fmt(d.economy.enabled_flags) + ' / ' + fmt(d.economy.total_flags) + '</b></div>' +
+        '<div class="small muted" style="margin-top:8px">' + esc(t('lockedBanner')) + '</div>';
+      $('#topPosts').innerHTML = d.top_posts.length ? d.top_posts.map(function (p) {
+        return '<div class="item"><div class="grow"><div class="t">' + esc(p.username) + ' <span class="pill">' + esc(p.kind) + '</span></div><div class="m">' + esc(p.caption || '—') + '</div></div><div class="acts"><span class="pill vio">♥ ' + fmt(p.likes) + '</span><span class="pill">💬 ' + fmt(p.comments) + '</span></div></div>';
+      }).join('') : '<div class="empty">' + esc(t('empty')) + '</div>';
+      $('#recentUsers').innerHTML = d.recent_users.map(function (u) {
+        return '<div class="kv"><span><b>' + esc(u.username) + '</b> · ' + esc(u.display_name || '') + '</span><b class="small muted">' + esc(dt(u.created_at)) + '</b></div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); });
+  }
+
+  function loadUsers(reset) {
+    var list = $('#userList'); if (reset) { pages.users = 0; loading(list); }
+    var q = $('#userQ').value.trim(), st = $('#userStatus').value;
+    api('/users?limit=25&offset=' + (pages.users * 25) + '&q=' + encodeURIComponent(q) + '&status=' + encodeURIComponent(st)).then(function (d) {
+      if (reset) list.innerHTML = '';
+      if (!d.rows.length && reset) return empty(list);
+      list.insertAdjacentHTML('beforeend', d.rows.map(function (u) {
+        var acts = [];
+        if (u.is_founder) acts.push('<span class="pill gold">' + esc(t('protectedAccount')) + '</span>');
+        if (can('users.manage') && !u.is_founder) {
+          if (u.moderation_status === 'active') acts.push('<button class="btn sm danger" data-act="status" data-status="disabled" data-id="' + u.id + '">' + esc(t('disable')) + '</button>');
+          else acts.push('<button class="btn sm" data-act="status" data-status="active" data-id="' + u.id + '">' + esc(t('reactivate')) + '</button>');
+          if (u.moderation_status !== 'banned') acts.push('<button class="btn sm danger" data-act="status" data-status="banned" data-id="' + u.id + '">' + esc(t('ban')) + '</button>');
+        }
+        if (can('users.delete') && !u.is_founder) acts.push('<button class="btn sm danger" data-act="del" data-id="' + u.id + '">' + esc(t('del')) + '</button>');
+        return '<div class="item' + (u.moderation_status !== 'active' ? ' dim' : '') + '" data-uid="' + u.id + '"><div class="avatar">' + esc((u.username || 'U').slice(0, 1).toUpperCase()) + '</div>' +
+          '<div class="grow"><div class="t"><span dir="ltr">@' + esc(u.username) + '</span>' + esc(u.display_name || '') + statusPill(u.moderation_status) + (u.is_private ? '<span class="pill">🔒</span>' : '') + (u.is_founder ? '<span class="pill gold">founder</span>' : '') + '</div>' +
+          '<div class="m">' + fmt(u.posts) + ' ' + esc(t('postsN')) + ' · ' + fmt(u.followers) + ' ' + esc(t('followersN')) + ' · ' + fmt(u.following) + ' ' + esc(t('followingN')) + ' · ' + esc(t('joined')) + ' ' + esc(dt(u.created_at)) + '</div>' +
+          (u.moderation_reason ? '<div class="m">' + esc(t('reasonLabel')) + ': ' + esc(u.moderation_reason) + '</div>' : '') + '</div>' +
+          (acts.length ? '<div class="acts">' + acts.join('') + '</div>' : '') + '</div>';
+      }).join(''));
+      pages.users++;
+      $('#userMore').classList.toggle('hidden', list.querySelectorAll('.item').length >= d.total);
+    }).catch(function (e) { apiErr(e); if (reset) empty(list); });
+  }
+  $('#userSearchBtn').addEventListener('click', function () { loadUsers(true); });
+  $('#userQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadUsers(true); });
+  $('#userStatus').addEventListener('change', function () { loadUsers(true); });
+  $('#userMore').addEventListener('click', function () { loadUsers(false); });
+  $('#userList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b) return;
+    var id = b.getAttribute('data-id'), act = b.getAttribute('data-act');
+    if (act === 'status') {
+      var st = b.getAttribute('data-status');
+      var msg = st === 'disabled' ? t('confirmDisable') : st === 'banned' ? t('confirmBan') : t('reactivate') + '?';
+      askConfirm({ title: t(st === 'active' ? 'reactivate' : st === 'banned' ? 'ban' : 'disable'), text: msg, reason: st !== 'active', danger: st !== 'active' }).then(function (r) {
+        if (!r) return;
+        api('/users/' + id + '/status', 'POST', { status: st, reason: r.reason }).then(function () { toast(t('updated')); loadUsers(true); }).catch(apiErr);
+      });
+    } else if (act === 'del') {
+      askConfirm({ title: t('del'), text: t('confirmDeleteUser'), reason: true }).then(function (r) {
+        if (!r) return;
+        api('/users/' + id, 'DELETE', { reason: r.reason }).then(function () { toast(t('removed')); loadUsers(true); }).catch(apiErr);
+      });
+    }
+  });
+
+  function loadContent(reset) {
+    var list = $('#contentList'); if (reset) { pages.content = 0; loading(list); }
+    var q = $('#contentQ').value.trim(), tab = contentTab;
+    var path = tab === 'posts' ? '/posts?limit=25&offset=' + (pages.content * 25) + '&q=' + encodeURIComponent(q)
+      : tab === 'reels' ? '/posts?kind=reel&limit=25&offset=' + (pages.content * 25) + '&q=' + encodeURIComponent(q)
+      : tab === 'stories' ? '/stories?limit=25&offset=' + (pages.content * 25)
+      : '/comments?limit=25&offset=' + (pages.content * 25) + '&q=' + encodeURIComponent(q);
+    api(path).then(function (d) {
+      if (reset) list.innerHTML = '';
+      var rows = d.rows || [];
+      if (!rows.length && reset) return empty(list);
+      var delBtn = function (kind, id) { return can('content.moderate') ? '<button class="btn sm danger" data-del="' + kind + '" data-id="' + esc(id) + '">' + esc(t('del')) + '</button>' : ''; };
+      list.insertAdjacentHTML('beforeend', rows.map(function (r) {
+        if (tab === 'stories') {
+          var img = r.content_type && r.content_type.indexOf('video') === 0 ? '🎬' : '🖼️';
+          return '<div class="item"><div class="grow"><div class="t">' + img + ' <span dir="ltr">@' + esc(r.username) + '</span><span class="pill ' + (r.active ? 'ok' : '') + '">' + esc(t(r.active ? 'activeStory' : 'expiredStory')) + '</span></div><div class="m">' + esc(dt(r.created_at)) + ' · ' + fmt(r.views) + ' ' + esc(t('viewsN')) + '</div></div><div class="acts">' + delBtn('story', r.id) + '</div></div>';
+        }
+        if (tab === 'comments') {
+          return '<div class="item"><div class="grow"><div class="t"><span dir="ltr">@' + esc(r.username) + '</span><span class="pill">' + esc(t('onPost')) + ': <span dir="ltr">' + esc(r.post_id) + '</span></span></div><div class="m">' + esc(r.body) + '</div><div class="m">' + esc(dt(r.created_at)) + '</div></div><div class="acts">' + delBtn('comment', r.id) + '</div></div>';
+        }
+        return '<div class="item"><div class="grow"><div class="t"><span dir="ltr">@' + esc(r.username) + '</span><span class="pill vio">' + esc(r.kind) + '</span>' + (r.media_path ? '<span class="pill">' + (r.kind === 'reel' || r.kind === 'video' ? '🎬' : '🖼️') + '</span>' : '') + '</div><div class="m">' + esc(r.caption || '—') + '</div><div class="m">' + esc(dt(r.created_at)) + ' · ♥ ' + fmt(r.likes) + ' · 💬 ' + fmt(r.comments) + '</div></div><div class="acts">' + delBtn('post', r.id) + '</div></div>';
+      }).join(''));
+      pages.content++;
+      $('#contentMore').classList.toggle('hidden', list.querySelectorAll('.item').length >= d.total);
+    }).catch(function (e) { apiErr(e); if (reset) empty(list); });
+  }
+  $('#contentTabs').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-ctab]'); if (!b) return;
+    contentTab = b.getAttribute('data-ctab');
+    $$('#contentTabs .tab').forEach(function (x) { x.classList.toggle('on', x === b); });
+    $('#contentMore').classList.add('hidden');
+    loadContent(true);
+  });
+  $('#contentSearchBtn').addEventListener('click', function () { loadContent(true); });
+  $('#contentQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadContent(true); });
+  $('#contentMore').addEventListener('click', function () { loadContent(false); });
+  $('#contentList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-del]'); if (!b) return;
+    var kind = b.getAttribute('data-del'), id = b.getAttribute('data-id');
+    askConfirm({ title: t('del'), text: t('confirmDeleteContent') }).then(function (r) {
+      if (!r) return;
+      api('/' + kind + 's/' + encodeURIComponent(id), 'DELETE', {}).then(function () { toast(t('removed')); loadContent(true); }).catch(apiErr);
+    });
+  });
+
+  function rpPill(s) { return '<span class="pill ' + (s === 'open' ? 'warn' : s === 'reviewing' ? 'vio' : s === 'resolved' ? 'ok' : '') + '">' + esc(t('rp' + s.charAt(0).toUpperCase() + s.slice(1))) + '</span>'; }
+  function loadReports() {
+    var list = $('#reportList'); loading(list);
+    api('/reports?limit=50&status=' + encodeURIComponent($('#reportStatus').value)).then(function (d) {
+      if (!d.rows.length) return empty(list);
+      list.innerHTML = d.rows.map(function (r) {
+        var acts = '';
+        if (can('reports.manage')) {
+          var st = r.status;
+          acts = (st !== 'reviewing' && st !== 'resolved' && st !== 'dismissed' ? '<button class="btn sm" data-rp="reviewing" data-id="' + r.id + '">' + esc(t('markReview')) + '</button>' : '') +
+            (st !== 'resolved' ? '<button class="btn sm primary" data-rp="resolved" data-id="' + r.id + '">' + esc(t('markResolved')) + '</button>' : '') +
+            (st !== 'dismissed' ? '<button class="btn sm danger" data-rp="dismissed" data-id="' + r.id + '">' + esc(t('markDismissed')) + '</button>' : '') +
+            (st === 'resolved' || st === 'dismissed' ? '<button class="btn sm ghost" data-rp="open" data-id="' + r.id + '">' + esc(t('reopen')) + '</button>' : '');
+        }
+        return '<div class="item"><div class="grow"><div class="t">' + rpPill(r.status) + '<span class="pill">' + esc(t('reportTarget')) + ': ' + esc(r.target_type) + ' <span dir="ltr">' + esc(r.target_id) + '</span></span></div>' +
+          '<div class="m">' + esc(t('reportReason')) + ': ' + esc(r.reason) + (r.details ? ' — ' + esc(r.details) : '') + '</div>' +
+          '<div class="m">' + esc(t('reportBy')) + ': <span dir="ltr">@' + esc(r.reporter_username || '—') + '</span> · ' + esc(dt(r.created_at)) + (r.resolved_by_username ? ' · ' + esc(r.resolved_by_username) : '') + '</div>' +
+          (r.resolution_note ? '<div class="m">' + esc(r.resolution_note) + '</div>' : '') +
+          '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); empty(list); });
+  }
+  $('#reportRefresh').addEventListener('click', loadReports);
+  $('#reportStatus').addEventListener('change', loadReports);
+  $('#reportList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-rp]'); if (!b) return;
+    var st = b.getAttribute('data-rp'), id = b.getAttribute('data-id');
+    var titles = { open: t('reopen'), reviewing: t('markReview'), resolved: t('markResolved'), dismissed: t('markDismissed') };
+    askConfirm({ title: t('confirmTitleDefault'), text: titles[st] + ' — ' + t('reportNotePh'), reason: true, danger: st === 'dismissed' }).then(function (r) {
+      if (!r) return;
+      api('/reports/' + id, 'PATCH', { status: st, resolution_note: r.reason }).then(function () { toast(t('updated')); loadReports(); }).catch(apiErr);
+    });
+  });
+
+  /* ---------------- content moderation (queue, appeals, sanctions) ---------------- */
+  var modTab = 'queue', modStatus = 'review';
+  var MOD_STATUS_KEY = { review: 'modStReview', rejected: 'modStRejected', needs_edit: 'modStNeedsEdit', approved: 'modStApproved', removed: 'modStRemoved' };
+  function modStatusPill(s) {
+    var cls = s === 'approved' ? 'ok' : (s === 'rejected' || s === 'removed') ? 'err' : 'warn';
+    return '<span class="pill ' + cls + '">' + esc(t(MOD_STATUS_KEY[s] || s)) + '</span>';
+  }
+  function sevPill(s) {
+    var cls = s === 'critical' || s === 'high' ? 'err' : (s === 'medium' || s === 'low' ? 'warn' : '');
+    return '<span class="pill ' + cls + '">' + esc(t('modSev_' + (s || 'none'))) + '</span>';
+  }
+  function loadModeration() {
+    $('#modQueuePane').classList.toggle('hidden', modTab !== 'queue');
+    $('#modAppealsPane').classList.toggle('hidden', modTab !== 'appeals');
+    $('#modSanctionsPane').classList.toggle('hidden', modTab !== 'sanctions');
+    if (modTab === 'queue') loadModQueue();
+    else if (modTab === 'appeals') loadModAppeals();
+    else loadModSanctions();
+  }
+  function loadModQueue() {
+    var list = $('#modList'); loading(list);
+    var q = $('#modQ').value.trim(), sev = $('#modSeverity').value, type = $('#modType').value;
+    api('/moderation/items?limit=100&status=' + encodeURIComponent(modStatus) + '&severity=' + encodeURIComponent(sev) + '&content_type=' + encodeURIComponent(type) + '&q=' + encodeURIComponent(q)).then(function (d) {
+      var c = d.counts || {};
+      $('#modCounts').innerHTML = ['review', 'rejected', 'needs_edit', 'approved', 'removed'].map(function (x) {
+        return '<span class="pill' + (x === 'review' ? ' warn' : (x === 'rejected' || x === 'removed') ? ' err' : x === 'approved' ? ' ok' : '') + '">' + esc(t(MOD_STATUS_KEY[x])) + ': ' + fmt(c[x] || 0) + '</span>';
+      }).join(' ') + ' <span class="pill vio">' + esc(t('modTabAppeals')) + ': ' + fmt(d.appeals_open || 0) + '</span>';
+      if (!d.rows.length) return empty(list);
+      var canMod = can('content.moderate');
+      list.innerHTML = d.rows.map(function (it) {
+        var reasons = (it.reasons_detail || []).map(function (x) { return lang === 'ar' ? (x.ar || '') : (x.en || ''); }).filter(Boolean);
+        var acts = '';
+        if (canMod) {
+          var a = [];
+          if (it.status !== 'approved') a.push(['approve', t('modApprove'), 'primary']);
+          if (it.status !== 'rejected') a.push(['reject', t('modReject'), 'danger']);
+          if (it.status !== 'needs_edit') a.push(['needs_edit', t('modNeedsEdit'), '']);
+          if (it.status !== 'removed') a.push(['remove', t('modRemove'), 'danger']);
+          if (it.status === 'approved') a.push(['review', t('modReviewAgain'), 'ghost']);
+          acts += a.map(function (x) { return '<button class="btn sm ' + x[2] + '" type="button" data-mact="' + x[0] + '" data-id="' + it.id + '">' + esc(x[1]) + '</button>'; }).join('');
+          if (it.user_id) {
+            var sa = 'data-uid="' + it.user_id + '" data-id="' + it.id + '" data-uname="' + esc(it.username || '') + '"';
+            acts += '<button class="btn sm" type="button" data-msanc="warning" ' + sa + '>' + esc(t('modWarn')) + '</button>';
+            acts += '<button class="btn sm" type="button" data-msanc="feature_restriction" ' + sa + '>' + esc(t('modRestrict')) + '</button>';
+            acts += '<button class="btn sm danger" type="button" data-msanc="suspension" ' + sa + '>' + esc(t('modSuspend')) + '</button>';
+            if (can('users.manage')) acts += '<button class="btn sm danger" type="button" data-msanc="ban" ' + sa + '>' + esc(t('modBan')) + '</button>';
+          }
+        }
+        var text = String(it.text_snapshot || '').slice(0, 240) || (it.payload && it.payload.body ? it.payload.body : '—');
+        var media = it.media_type ? '<div class="m">' + esc(t('modMedia')) + ': ' + esc(it.media_type) + ' — ' + esc(it.media_scanned ? t('modScanned') : t('modNotScanned')) + (it.media_notes ? ' (' + esc(it.media_notes) + ')' : '') + '</div>' : '';
+        return '<div class="item"><div class="grow"><div class="t">' + modStatusPill(it.status) + sevPill(it.severity) +
+          '<span class="pill vio">' + esc(t('modType_' + it.content_type)) + '</span><span dir="ltr">@' + esc(it.username || '—') + '</span><span class="pill">#' + it.id + '</span>' +
+          (it.source === 'report' ? '<span class="pill warn">' + esc(t('modFromReport')) + '</span>' : '') + '</div>' +
+          '<div class="m">' + esc(text) + '</div>' +
+          (reasons.length ? '<div class="m">' + esc(t('modReasons')) + ': ' + esc(reasons.join(' · ')) + '</div>' : '') + media +
+          (it.payload && it.payload.report_id ? '<div class="m">' + esc(t('modReportInfo')) + ': ' + esc(it.payload.reason || '') + (it.payload.details ? ' — ' + esc(it.payload.details) : '') + '</div>' : '') +
+          '<div class="m">' + esc(dt(it.created_at)) + (it.review_note ? ' · ' + esc(it.review_note) : '') + '</div></div>' +
+          (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); empty(list); });
+  }
+  $('#modTabs').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-mtab]'); if (!b) return;
+    modTab = b.getAttribute('data-mtab');
+    $$('#modTabs .tab').forEach(function (x) { x.classList.toggle('on', x === b); });
+    loadModeration();
+  });
+  $('#modStatusTabs').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-mst]'); if (!b) return;
+    modStatus = b.getAttribute('data-mst');
+    $$('#modStatusTabs .tab').forEach(function (x) { x.classList.toggle('on', x === b); });
+    loadModQueue();
+  });
+  $('#modSearchBtn').addEventListener('click', loadModQueue);
+  $('#modQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadModQueue(); });
+  $('#modSeverity').addEventListener('change', loadModQueue);
+  $('#modType').addEventListener('change', loadModQueue);
+  $('#modList').addEventListener('click', function (e) {
+    var db = e.target.closest('[data-mact]');
+    if (db) {
+      var act = db.getAttribute('data-mact'), id = db.getAttribute('data-id');
+      askConfirm({ title: t('confirmTitleDefault'), text: t('modConfirmDecision'), reason: true, danger: act === 'reject' || act === 'remove' }).then(function (r) {
+        if (!r) return;
+        api('/moderation/items/' + id + '/decision', 'POST', { action: act, note: r.reason || t('modReasonDefault') })
+          .then(function () { toast(t('modDecisionDone')); loadModQueue(); }).catch(apiErr);
+      });
+      return;
+    }
+    var sb = e.target.closest('[data-msanc]');
+    if (sb) {
+      var type = sb.getAttribute('data-msanc'), uid = sb.getAttribute('data-uid'), itemId = sb.getAttribute('data-id');
+      var uname = sb.getAttribute('data-uname');
+      askConfirm({ title: t('modBan') + ' / ' + t('modTabSanctions'), text: t('modSanctionText') + ' @' + uname, reason: true, danger: true }).then(function (r) {
+        if (!r) return;
+        var body = { user_id: Number(uid), type: type, reason: r.reason || t('modReasonDefault'), item_id: Number(itemId) };
+        if (type === 'feature_restriction' || type === 'suspension') body.hours = 24;
+        api('/moderation/sanctions', 'POST', body).then(function () { toast(t('modSanctionDone')); loadModQueue(); }).catch(apiErr);
+      });
+    }
+  });
+
+  function loadModAppeals() {
+    var list = $('#modAppealList'); loading(list);
+    api('/moderation/appeals?limit=100&status=' + encodeURIComponent($('#modAppealStatus').value)).then(function (d) {
+      if (!d.rows.length) return empty(list);
+      var canMod = can('content.moderate');
+      list.innerHTML = d.rows.map(function (a) {
+        var reasons = (a.reasons_detail || []).map(function (x) { return lang === 'ar' ? (x.ar || '') : (x.en || ''); }).filter(Boolean);
+        var acts = '';
+        if (canMod && a.status === 'open') {
+          acts = '<button class="btn sm primary" type="button" data-map="accepted" data-id="' + a.id + '">' + esc(t('modAcceptAppeal')) + '</button>' +
+            '<button class="btn sm danger" type="button" data-map="rejected" data-id="' + a.id + '">' + esc(t('modRejectAppeal')) + '</button>';
+        }
+        var stCls = a.status === 'accepted' ? 'ok' : a.status === 'rejected' ? 'err' : 'warn';
+        var stKey = a.status === 'accepted' ? 'modAppealAccepted' : a.status === 'rejected' ? 'modAppealRejected' : 'modAppealOpen';
+        return '<div class="item"><div class="grow"><div class="t"><span class="pill ' + stCls + '">' + esc(t(stKey)) + '</span>' + modStatusPill(a.item_status) +
+          '<span class="pill vio">' + esc(t('modType_' + a.content_type)) + '</span><span dir="ltr">@' + esc(a.username || '—') + '</span><span class="pill">#' + a.id + '</span></div>' +
+          '<div class="m">' + esc(t('modContentLabel') || t('modReasons')) + ': ' + esc(String(a.text_snapshot || '—').slice(0, 220)) + '</div>' +
+          (reasons.length ? '<div class="m">' + esc(t('modReasons')) + ': ' + esc(reasons.join(' · ')) + '</div>' : '') +
+          '<div class="m">' + esc(t('modUserMessage')) + ': ' + esc(a.message || '—') + '</div>' +
+          '<div class="m">' + esc(dt(a.created_at)) + (a.resolved_by_username ? ' · ' + esc(a.resolved_by_username) : '') + (a.resolution_note ? ' · ' + esc(a.resolution_note) : '') + '</div></div>' +
+          (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); empty(list); });
+  }
+  $('#modAppealStatus').addEventListener('change', loadModAppeals);
+  $('#modAppealRefresh').addEventListener('click', loadModAppeals);
+  $('#modAppealList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-map]'); if (!b) return;
+    var dec = b.getAttribute('data-map'), id = b.getAttribute('data-id');
+    askConfirm({ title: dec === 'accepted' ? t('modAcceptAppeal') : t('modRejectAppeal'), text: t('modAppealGuard'), reason: true, danger: dec === 'rejected' }).then(function (r) {
+      if (!r) return;
+      api('/moderation/appeals/' + id + '/resolve', 'POST', { decision: dec, note: r.reason || '' })
+        .then(function () { toast(t('modAppealResolved')); loadModAppeals(); }).catch(apiErr);
+    });
+  });
+
+  function loadModSanctions() {
+    var list = $('#modSanctionList'); loading(list);
+    api('/moderation/sanctions?limit=100&active=' + encodeURIComponent($('#modSanctionActive').value)).then(function (d) {
+      if (!d.rows.length) return empty(list);
+      var canMod = can('content.moderate');
+      list.innerHTML = d.rows.map(function (s) {
+        var isActive = s.is_active && !s.lifted_at && (!s.expires_at || new Date(s.expires_at) > new Date());
+        var stCls = isActive ? 'err' : '';
+        var stLabel = s.lifted_at ? t('sanction_lifted') : isActive ? t('sanction_active') : t('sanction_expired');
+        var acts = '';
+        if (canMod && isActive) acts = '<button class="btn sm primary" type="button" data-mlift="' + s.id + '">' + esc(t('modLift')) + '</button>';
+        return '<div class="item' + (isActive ? '' : ' dim') + '"><div class="grow"><div class="t"><span class="pill ' + stCls + '">' + esc(t('sanction_' + s.type) || s.type) + '</span>' +
+          '<span class="pill ' + (isActive ? 'warn' : '') + '">' + esc(stLabel) + '</span><span class="pill">' + esc(t('sanction_' + (s.source === 'human' ? 'human' : 'auto'))) + '</span>' +
+          '<span dir="ltr">@' + esc(s.username || '—') + '</span><span class="pill">#' + s.id + '</span></div>' +
+          '<div class="m">' + esc(s.reason || '—') + '</div>' +
+          '<div class="m">' + esc(dt(s.created_at)) + (s.expires_at ? ' → ' + esc(dt(s.expires_at)) : '') + (s.issued_by_username ? ' · ' + esc(s.issued_by_username) : '') + '</div></div>' +
+          (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); empty(list); });
+  }
+  $('#modSanctionActive').addEventListener('change', loadModSanctions);
+  $('#modSanctionRefresh').addEventListener('click', loadModSanctions);
+  $('#modSanctionList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-mlift]'); if (!b) return;
+    var id = b.getAttribute('data-mlift');
+    askConfirm({ title: t('modLiftReason'), text: t('modLifted'), reason: true, danger: false }).then(function (r) {
+      if (!r) return;
+      api('/moderation/sanctions/' + id + '/lift', 'POST', { note: r.reason || '' })
+        .then(function () { toast(t('modLifted')); loadModSanctions(); }).catch(apiErr);
+    });
+  });
+
+  function loadCommunities() {
+    var list = $('#commList'); loading(list);
+    $('#commFormCard').classList.toggle('hidden', !can('communities.manage'));
+    api('/communities').then(function (d) {
+      if (!d.rows.length) return empty(list);
+      list.innerHTML = d.rows.map(function (c) {
+        var acts = can('communities.manage') ? '<button class="btn sm" data-cact="toggle" data-on="' + (c.is_active ? '0' : '1') + '" data-id="' + c.id + '">' + esc(t(c.is_active ? 'hide' : 'enable')) + '</button><button class="btn sm danger" data-cact="del" data-id="' + c.id + '">' + esc(t('del')) + '</button>' : '';
+        return '<div class="item' + (c.is_active ? '' : ' dim') + '"><div class="grow"><div class="t"><b>' + esc(c.name) + '</b><span class="pill vio" dir="ltr">#' + esc(c.slug) + '</span><span class="pill">' + esc(t(c.kind === 'tag' ? 'kindTag' : 'kindGroup')) + '</span><span class="pill">' + esc(t(c.visibility === 'private' ? 'visPrivate' : 'visPublic')) + '</span><span class="pill ' + (c.is_active ? 'ok' : '') + '">' + esc(t(c.is_active ? 'communityActive' : 'communityHidden')) + '</span></div>' +
+          '<div class="m">' + esc(c.description || '—') + '</div><div class="m">' + fmt(c.members) + ' ' + esc(t('membersN')) + ' · ' + esc(dt(c.created_at)) + '</div></div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); empty(list); });
+  }
+  $('#commAddBtn').addEventListener('click', function () {
+    var slug = $('#commSlug').value.trim().toLowerCase();
+    api('/communities', 'POST', { slug: slug, name: $('#commName').value.trim(), description: $('#commDesc').value.trim(), kind: $('#commKind').value, visibility: $('#commVis').value })
+      .then(function () { toast(t('added')); $('#commSlug').value = ''; $('#commName').value = ''; $('#commDesc').value = ''; loadCommunities(); })
+      .catch(function (e) { toast(e.code === 'slug_taken' ? t('errGeneric') : t('errGeneric'), true); });
+  });
+  $('#commList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-cact]'); if (!b) return;
+    var id = b.getAttribute('data-id'), act = b.getAttribute('data-cact');
+    if (act === 'toggle') return api('/communities/' + id, 'PATCH', { is_active: b.getAttribute('data-on') === '1' }).then(function () { toast(t('updated')); loadCommunities(); }).catch(apiErr);
+    askConfirm({ title: t('del'), text: t('confirmDeleteContent') }).then(function (r) {
+      if (!r) return;
+      api('/communities/' + id, 'DELETE').then(function () { toast(t('removed')); loadCommunities(); }).catch(apiErr);
+    });
+  });
+
+  function loadAdmins() {
+    var list = $('#adminList'); loading(list);
+    $('#adminFormCard').classList.toggle('hidden', !can('admins.manage'));
+    api('/admins').then(function (d) {
+      ALL_PERMS = d.all_permissions; ROLE_PERMS = d.role_perms; ROLES = d.roles;
+      var sel = $('#newAdmRole'); var prev = sel.value;
+      sel.innerHTML = ROLES.map(function (r) { return '<option value="' + r + '">' + esc(t('role_' + r)) + '</option>'; }).join('');
+      sel.value = prev && ROLES.indexOf(prev) >= 0 ? prev : 'moderator';
+      $('#adminPerms').innerHTML = ALL_PERMS.map(function (p) {
+        return '<label class="check"><input type="checkbox" value="' + p + '"><span dir="ltr">' + esc(p) + '</span></label>';
+      }).join('');
+      syncRoleChecks();
+      list.innerHTML = d.rows.map(function (a) {
+        var acts = '', isSelf = ME && a.id === ME.id;
+        if (can('admins.manage') && (a.role !== 'owner' || isSelf)) {
+          acts += '<button class="btn sm" data-aact="edit" data-id="' + a.id + '">' + esc(t('edit')) + '</button>';
+          if (!isSelf) acts += '<button class="btn sm" data-aact="revoke" data-id="' + a.id + '">' + esc(t('revokeSessions')) + '</button>';
+        }
+        if (can('admins.manage') && a.role !== 'owner' && !isSelf) acts += '<button class="btn sm danger" data-aact="del" data-id="' + a.id + '">' + esc(t('del')) + '</button>';
+        return '<div class="item' + (a.is_active ? '' : ' dim') + '"><div class="avatar">' + esc((a.username || 'A').slice(0, 1).toUpperCase()) + '</div><div class="grow">' +
+          '<div class="t"><span dir="ltr">@' + esc(a.username) + '</span>' + esc(a.display_name || '') + '<span class="pill ' + (a.role === 'owner' ? 'gold' : 'vio') + '">' + esc(t('role_' + a.role)) + '</span>' +
+          '<span class="pill ' + (a.is_active ? 'ok' : 'warn') + '">' + esc(t(a.is_active ? 'stActive' : 'stDisabled')) + '</span><span class="pill ' + (a.totp_enabled ? 'ok' : '') + '">' + esc(t(a.totp_enabled ? 'twofaOn' : 'twofaOff')) + '</span></div>' +
+          '<div class="m" dir="ltr" style="text-align:start">' + (a.role === 'owner' ? 'ALL PERMISSIONS' : esc((a.permissions || []).join(', ') || '—')) + '</div>' +
+          '<div class="m">' + esc(dt(a.last_login_at)) + '</div></div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+      }).join('');
+    }).catch(function (e) { apiErr(e); empty(list); });
+  }
+  function syncRoleChecks() {
+    var role = $('#newAdmRole').value; var perms = ROLE_PERMS[role] || [];
+    $$('#adminPerms input').forEach(function (c) { c.checked = perms.indexOf(c.value) >= 0; c.disabled = role === 'owner'; });
+  }
+  $('#newAdmRole').addEventListener('change', syncRoleChecks);
+  $('#adminAddBtn').addEventListener('click', function () {
+    var perms = $$('#adminPerms input:checked').map(function (c) { return c.value; });
+    api('/admins', 'POST', { username: $('#newAdmUser').value.trim(), display_name: $('#newAdmName').value.trim(), password: $('#newAdmPass').value, role: $('#newAdmRole').value, permissions: perms })
+      .then(function () { toast(t('added')); $('#newAdmUser').value = ''; $('#newAdmName').value = ''; $('#newAdmPass').value = ''; loadAdmins(); })
+      .catch(apiErr);
+  });
+  function openAdminEdit(a) {
+    var roleSel = '<select class="inp" id="edAdmRole">' + ROLES.filter(function (r) { return r !== 'owner' || a.role === 'owner'; }).map(function (r) { return '<option value="' + r + '"' + (r === a.role ? ' selected' : '') + '>' + esc(t('role_' + r)) + '</option>'; }).join('') + '</select>';
+    var checks = ALL_PERMS.map(function (p) {
+      var on = a.role === 'owner' || (a.permissions || []).indexOf(p) >= 0;
+      return '<label class="check"><input type="checkbox" value="' + p + '"' + (on ? ' checked' : '') + (a.role === 'owner' ? ' disabled' : '') + '><span dir="ltr">' + esc(p) + '</span></label>';
+    }).join('');
+    $('#adminModalBody').innerHTML = '<h3>' + esc(t('edit')) + ' <span dir="ltr">@' + esc(a.username) + '</span></h3>' +
+      '<div class="field"><label>' + esc(t('displayName')) + '</label><input class="inp" id="edAdmName" value="' + esc(a.display_name || '') + '"></div>' +
+      '<div class="field"><label>' + esc(t('role_owner')) + '</label>' + roleSel + '</div>' +
+      '<div class="field"><label>' + esc(t('permissions')) + '</label><div class="checks">' + checks + '</div></div>' +
+      '<div class="row" style="justify-content:flex-end"><button class="btn ghost" id="edAdmCancel" type="button">' + esc(t('cancel')) + '</button><button class="btn primary" id="edAdmSave" type="button">' + esc(t('saveChanges')) + '</button></div>';
+    $('#adminModal').classList.add('on');
+    $('#edAdmCancel').addEventListener('click', function () { $('#adminModal').classList.remove('on'); });
+    $('#edAdmSave').addEventListener('click', function () {
+      var perms = $$('#adminModalBody .check input:checked').map(function (c) { return c.value; });
+      api('/admins/' + a.id, 'PATCH', { display_name: $('#edAdmName').value.trim(), role: $('#edAdmRole').value, permissions: perms })
+        .then(function () { $('#adminModal').classList.remove('on'); toast(t('updated')); loadAdmins(); }).catch(apiErr);
+    });
+  }
+  $('#adminList').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-aact]'); if (!b) return;
+    var id = b.getAttribute('data-id'), act = b.getAttribute('data-aact');
+    if (act === 'del') return askConfirm({ title: t('del'), text: t('confirmDeleteUser') }).then(function (r) {
+      if (!r) return; api('/admins/' + id, 'DELETE').then(function () { toast(t('removed')); loadAdmins(); }).catch(apiErr);
+    });
+    if (act === 'revoke') return api('/admins/' + id + '/revoke-sessions', 'POST').then(function () { toast(t('done')); }).catch(apiErr);
+    if (act === 'edit') api('/admins').then(function (d) { var a = d.rows.filter(function (x) { return String(x.id) === String(id); })[0]; if (a) openAdminEdit(a); }).catch(apiErr);
+  });
+
+  var SETTING_META = [
+    ['registration_open', 'switch'], ['default_language', 'select'], ['default_is_private', 'switch'],
+    ['notifications_enabled', 'switch'], ['notifications_likes', 'switch'], ['notifications_comments', 'switch'], ['notifications_follows', 'switch'], ['notifications_messages', 'switch'],
+    ['privacy_who_can_message', 'select']
+  ];
+  var settingsCache = null;
+  function loadSettings() {
+    var box = $('#settingsForm'); loading(box);
+    api('/settings').then(function (d) {
+      settingsCache = d.settings;
+      box.innerHTML = SETTING_META.map(function (m) {
+        var k = m[0], v = settingsCache[k];
+        if (m[1] === 'switch') return '<div class="row between"><span>' + esc(t('set_' + k)) + '</span><button class="switch' + (v ? ' on' : '') + '" type="button" role="switch" aria-checked="' + (v ? 'true' : 'false') + '" data-set="' + k + '"></button></div>';
+        if (k === 'default_language') return '<div class="row between"><span>' + esc(t('set_' + k)) + '</span><select class="inp" data-set="' + k + '" style="max-width:170px"><option value="ar"' + (v === 'ar' ? ' selected' : '') + '>' + esc(t('langAr')) + '</option><option value="en"' + (v === 'en' ? ' selected' : '') + '>' + esc(t('langEn')) + '</option></select></div>';
+        return '<div class="row between"><span>' + esc(t('set_' + k)) + '</span><select class="inp" data-set="' + k + '" style="max-width:170px"><option value="everyone"' + (v === 'everyone' ? ' selected' : '') + '>' + esc(t('whoEveryone')) + '</option><option value="followers"' + (v === 'followers' ? ' selected' : '') + '>' + esc(t('whoFollowers')) + '</option></select></div>';
+      }).join('');
+      var ro = !can('settings.manage');
+      $$('#settingsForm [data-set]').forEach(function (el) { el.disabled = ro; });
+      $('#saveSettings').classList.toggle('hidden', ro);
+    }).catch(function (e) { apiErr(e); empty(box); });
+  }
+  $('#settingsForm').addEventListener('click', function (e) {
+    var sw = e.target.closest('.switch'); if (!sw || sw.disabled) return;
+    var k = sw.getAttribute('data-set'); settingsCache[k] = !settingsCache[k]; sw.classList.toggle('on', settingsCache[k]); sw.setAttribute('aria-checked', settingsCache[k] ? 'true' : 'false');
+  });
+  $('#settingsForm').addEventListener('change', function (e) {
+    var sel = e.target.closest('select[data-set]'); if (!sel) return; settingsCache[sel.getAttribute('data-set')] = sel.value;
+  });
+  $('#saveSettings').addEventListener('click', function () {
+    api('/settings', 'PUT', settingsCache).then(function (d) { settingsCache = d.settings; toast(t('saved')); }).catch(apiErr);
+  });
+
+  function loadAudit(reset) {
+    var list = $('#auditList'); if (reset) { pages.audit = 0; loading(list); }
+    api('/audit?limit=50&offset=' + (pages.audit * 50) + '&action=' + encodeURIComponent($('#auditAction').value.trim())).then(function (d) {
+      if (reset) list.innerHTML = '';
+      if (!d.rows.length && reset) return empty(list);
+      list.insertAdjacentHTML('beforeend', d.rows.map(function (a) {
+        var det = a.details && Object.keys(a.details).length ? JSON.stringify(a.details) : '';
+        return '<div class="item"><div class="grow"><div class="t"><span class="pill vio" dir="ltr">' + esc(a.action) + '</span>' + (a.target_type ? '<span class="pill">' + esc(a.target_type) + (a.target_id ? ' <span dir="ltr">' + esc(a.target_id) + '</span>' : '') + '</span>' : '') + '</div>' +
+          '<div class="m">' + esc(t('auditBy')) + ': <span dir="ltr">@' + esc(a.actor_username || 'system') + '</span> · ' + esc(dt(a.created_at)) + (a.ip ? ' · <span dir="ltr">' + esc(a.ip) + '</span>' : '') + '</div>' +
+          (det ? '<div class="m" dir="ltr" style="text-align:start;font-size:11.5px;color:var(--dim);word-break:break-all">' + esc(det.slice(0, 320)) + '</div>' : '') + '</div></div>';
+      }).join(''));
+      pages.audit++;
+      $('#auditMore').classList.toggle('hidden', list.querySelectorAll('.item').length >= d.total);
+    }).catch(function (e) { apiErr(e); if (reset) empty(list); });
+  }
+  $('#auditRefresh').addEventListener('click', function () { loadAudit(true); });
+  $('#auditAction').addEventListener('keydown', function (e) { if (e.key === 'Enter') loadAudit(true); });
+  $('#auditMore').addEventListener('click', function () { loadAudit(false); });
+
+  function loadEconomy() {
+    loading($('#economyFlags'));
+    api('/economy/overview').then(function (d) {
+      $('#economyBanner').textContent = d.locked ? t('lockedBanner') : t('openBanner');
+      $('#economyBanner').className = 'banner' + (d.locked ? '' : ' err');
+      var manage = can('economy.manage');
+      $('#economyFlags').innerHTML = d.flags.map(function (f) {
+        return '<div class="item"><div class="grow"><div class="t"><span dir="ltr">' + esc(f.key) + '</span><span class="pill">' + esc(f.category) + '</span><span class="pill ' + (f.effective ? 'ok' : 'err') + '">' + esc(t(f.effective ? 'effective' : 'notEffective')) + '</span></div>' +
+          '<div class="m">' + esc(f.label || '') + ' — ' + esc(f.description || '') + '</div></div>' +
+          '<div class="acts"><button class="switch' + (f.effective ? ' on' : '') + '" type="button" role="switch" aria-checked="' + (f.effective ? 'true' : 'false') + '" data-flag="' + esc(f.key) + '"' + (d.locked || !manage ? ' disabled' : '') + '></button></div></div>';
+      }).join('');
+      $('#economyPlans').innerHTML = d.plans.map(function (p) {
+        return '<div class="item"><div class="grow"><div class="t"><b>' + esc(p.name) + '</b><span class="pill gold">' + esc(t('comingSoon')) + '</span><span class="pill">' + esc(p.tier) + '</span></div>' +
+          '<div class="m" dir="ltr" style="text-align:start">' + esc((p.features || []).join(' · ')) + '</div></div></div>';
+      }).join('');
+      $('#economyCounts').innerHTML =
+        '<div class="kv"><span>' + esc(t('subN')) + '</span><b>' + fmt(d.counts.subscriptions) + '</b></div>' +
+        '<div class="kv"><span>' + esc(t('walletsN')) + '</span><b>' + fmt(d.counts.wallets) + '</b></div>' +
+        '<div class="kv"><span>' + esc(t('txN')) + '</span><b>' + fmt(d.counts.wallet_transactions) + '</b></div>' +
+        '<div class="kv"><span>' + esc(t('promosN')) + '</span><b>' + fmt(d.counts.promotions) + '</b></div>' +
+        '<div class="kv"><span>' + esc(t('revenueN')) + '</span><b>' + fmt(d.revenue_total_cents) + '</b></div>' +
+        '<div class="small muted" style="margin-top:8px">' + esc(d.notice) + '</div>';
+    }).catch(function (e) { apiErr(e); empty($('#economyFlags')); });
+  }
+  $('#economyFlags').addEventListener('click', function (e) {
+    var sw = e.target.closest('[data-flag]'); if (!sw || sw.disabled) return;
+    var key = sw.getAttribute('data-flag');
+    askConfirm({ title: t('flagsTitle'), text: key + ' — ' + t('lockedBanner') }).then(function (r) {
+      if (!r) return;
+      api('/economy/flags/' + encodeURIComponent(key), 'PUT', { enabled: !sw.classList.contains('on'), confirm: 'ENABLE ECONOMY' })
+        .then(function () { toast(t('updated')); loadEconomy(); }).catch(apiErr);
+    });
+  });
+
+  /* ---------------- security modal (2FA + password) ---------------- */
+  function openSecurity() {
+    var b = $('#securityBody');
+    var html = '<h3>' + esc(t('sec2fa')) + '</h3><p>' + esc(t('twofaEnabledText')) + '</p>';
+    if (ME.totp_enabled) {
+      html += '<div class="okbox">✓ ' + esc(t('twofaOn')) + '</div>' +
+        '<div class="field"><label>' + esc(t('password')) + '</label><input class="inp" id="disPass" type="password" autocomplete="current-password"></div>' +
+        '<div class="field"><label>' + esc(t('twofaCode')) + '</label><input class="inp" id="disCode" inputmode="text" autocomplete="one-time-code"></div>' +
+        '<button class="btn danger block" id="dis2fa" type="button">' + esc(t('disable2fa')) + '</button>';
+    } else {
+      html += '<p>' + esc(t('twofaSetupText')) + '</p><button class="btn primary block" id="start2fa" type="button">' + esc(t('start2fa')) + '</button><div id="setupBox" style="margin-top:12px"></div>';
+    }
+    html += '<hr style="border:none;border-top:1px solid var(--line);margin:16px 0">' +
+      '<h3>' + esc(t('changePassword')) + '</h3>' +
+      '<div class="field"><label>' + esc(t('currentPass')) + '</label><input class="inp" id="curPass" type="password" autocomplete="current-password"></div>' +
+      '<div class="field"><label>' + esc(t('newPass')) + '</label><input class="inp" id="newPass" type="password" autocomplete="new-password"></div>' +
+      '<div class="row" style="justify-content:flex-end"><button class="btn ghost" id="secClose" type="button">' + esc(t('close')) + '</button><button class="btn primary" id="chgPass" type="button">' + esc(t('saveChanges')) + '</button></div>';
+    b.innerHTML = html;
+    $('#securityModal').classList.add('on');
+    $('#secClose').addEventListener('click', function () { $('#securityModal').classList.remove('on'); });
+    var start = $('#start2fa');
+    if (start) start.addEventListener('click', function () {
+      api('/auth/2fa/setup', 'POST').then(function (d) {
+        $('#setupBox').innerHTML = '<div class="small muted">' + esc(t('secretLabel')) + '</div><code class="code" id="totpSecret">' + esc(d.secret) + '</code>' +
+          '<div class="small muted" style="margin-top:8px">' + esc(t('otpauthLabel')) + '</div><code class="code">' + esc(d.otpauth) + '</code>' +
+          '<div class="field" style="margin-top:10px"><label>' + esc(t('twofaCode')) + '</label><input class="inp" id="enCode" inputmode="text" autocomplete="one-time-code"></div>' +
+          '<button class="btn gold block" id="en2fa" type="button">' + esc(t('confirm2fa')) + '</button><div id="enOut" style="margin-top:10px"></div>';
+        $('#en2fa').addEventListener('click', function () {
+          api('/auth/2fa/enable', 'POST', { code: $('#enCode').value.trim() }).then(function (r) {
+            ME.totp_enabled = true;
+            $('#enOut').innerHTML = '<div class="okbox">' + esc(t('backupCodes')) + '</div><code class="code" dir="ltr">' + r.backup_codes.map(esc).join('<br>') + '</code>';
+            toast(t('saved')); setTimeout(function () { openSecurity(); }, 1800);
+          }).catch(function () { toast(t('errCode'), true); });
+        });
+      }).catch(apiErr);
+    });
+    var dis = $('#dis2fa');
+    if (dis) dis.addEventListener('click', function () {
+      api('/auth/2fa/disable', 'POST', { password: $('#disPass').value, code: $('#disCode').value.trim() }).then(function () {
+        ME.totp_enabled = false; toast(t('done')); $('#securityModal').classList.remove('on'); refreshWho();
+      }).catch(function () { toast(t('errCode'), true); });
+    });
+    $('#chgPass').addEventListener('click', function () {
+      api('/auth/password', 'POST', { current_password: $('#curPass').value, new_password: $('#newPass').value }).then(function () {
+        toast(t('passwordChanged')); $('#securityModal').classList.remove('on');
+      }).catch(apiErr);
+    });
+  }
+  $('#btn2fa').addEventListener('click', openSecurity);
+  $('#securityModal').addEventListener('click', function (e) { if (e.target === this) this.classList.remove('on'); });
+  $('#adminModal').addEventListener('click', function (e) { if (e.target === this) this.classList.remove('on'); });
+
+  /* ---------------- boot ---------------- */
+  applyLang();
+  if (token) {
+    api('/auth/me').then(function (d) {
+      ME = d.admin; ALL_PERMS = d.all_permissions || []; ROLES = d.roles || [];
+      $('#login').classList.add('hidden'); $('#shell').classList.remove('hidden');
+      $('#adName').textContent = ME.display_name || ME.username; refreshWho();
+      $('#adAv').textContent = (ME.username || 'S').slice(0, 1).toUpperCase();
+      renderNav(); go(can('dashboard.view') ? 'dashboard' : firstAllowed());
+    }).catch(function () { token = null; try { sessionStorage.removeItem('socia_admin_token'); } catch (e) {} });
+  }
+})();

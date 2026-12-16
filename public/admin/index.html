@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07060A">
+<meta name="robots" content="noindex, nofollow">
+<title>SOCIA ADMIN</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/admin/manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<div id="login">
+  <div class="lcard">
+    <div class="lbrand">
+      <img src="/logo.svg" alt="SOCIA">
+      <div><div class="lname">SOCIA</div><span class="lbadge">ADMIN PANEL</span></div>
+    </div>
+    <h2 class="ltitle" data-i18n="loginTitle">لوحة تحكم المالك</h2>
+    <p class="lsub" data-i18n="loginSub">دخول آمن للمالك والمشرفين المصرّح لهم فقط</p>
+    <div id="loginErr" class="err hidden" role="alert"></div>
+    <form id="step1" autocomplete="off">
+      <div class="field"><label for="adUser" data-i18n="username">اسم المستخدم</label>
+        <input class="inp" id="adUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+      <div class="field"><label for="adPass" data-i18n="password">كلمة المرور</label>
+        <input class="inp" id="adPass" name="password" type="password" autocomplete="current-password" required></div>
+      <button class="btn primary block" id="adLoginBtn" type="submit" data-i18n="signIn">تسجيل الدخول</button>
+    </form>
+    <form id="step2" class="hidden" autocomplete="off">
+      <div class="banner vio" style="margin-bottom:12px" data-i18n="twofaPrompt">أدخل رمز المصادقة الثنائية المكوّن من 6 أرقام من تطبيق المصادقة، أو رمز احتياطي.</div>
+      <div class="field"><label for="adCode" data-i18n="twofaCode">رمز المصادقة الثنائية</label>
+        <input class="inp" id="adCode" inputmode="text" autocomplete="one-time-code" spellcheck="false" maxlength="20" required></div>
+      <button class="btn primary block" id="ad2faBtn" type="submit" data-i18n="verify">تحقق</button>
+      <button class="btn ghost block" id="backBtn" type="button" style="margin-top:8px" data-i18n="back">رجوع</button>
+    </form>
+    <div class="lalt">
+      <button class="linkbtn" id="loginLang" type="button">English</button>
+      <button class="linkbtn" id="toSite" type="button" data-i18n="backToSite">العودة إلى SOCIA</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SHELL ============ -->
+<div id="shell" class="hidden">
+  <div class="scrim" id="scrim"></div>
+  <aside class="side" id="side" aria-label="SOCIA ADMIN">
+    <div class="sbrand">
+      <img src="/logo.svg" alt="SOCIA">
+      <div><b>SOCIA</b><small>ADMIN</small></div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sfoot">
+      <div class="who"><div class="avatar" id="adAv">S</div>
+        <div class="who-meta"><b id="adName">—</b><span id="adRole">—</span></div></div>
+      <button class="btn ghost sm" id="logoutBtn" type="button" data-i18n="logout">تسجيل الخروج</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="iconbtn" id="menuBtn" type="button" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <h1 id="secTitle">—</h1>
+      <button class="iconbtn" id="btn2fa" type="button" title="Security" aria-label="Security"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></button>
+      <button class="iconbtn" id="langBtn" type="button" aria-label="Language"><b style="font-family:var(--font-en);font-size:11px" id="langLbl">EN</b></button>
+    </header>
+
+    <main class="content">
+      <!-- Dashboard -->
+      <section class="sec on" id="sec-dashboard">
+        <div class="cards" id="statCards"></div>
+        <div class="grid2">
+          <div class="card"><h3 data-i18n="chartTitle">النشاط خلال 14 يومًا</h3><p class="sub" data-i18n="chartSub">الحسابات الجديدة والمنشورات يوميًا</p><div class="bars" id="signupChart"></div>
+            <div class="row small muted" style="margin-top:8px"><span class="pill vio">■ <span data-i18n="usersWord">حسابات</span></span><span class="pill gold">■ <span data-i18n="postsWord">منشورات</span></span></div></div>
+          <div class="card"><h3 data-i18n="economySnap">حالة الاقتصاد</h3><p class="sub" data-i18n="economySnapSub">الميزات المالية</p><div id="dashEconomy" class="list"></div></div>
+        </div>
+        <div class="grid2">
+          <div class="card"><h3 data-i18n="topPosts">أكثر المنشورات تفاعلًا</h3><p class="sub" data-i18n="topPostsSub">حسب عدد الإعجابات</p><div id="topPosts" class="list"></div></div>
+          <div class="card"><h3 data-i18n="recentUsers">أحدث الحسابات</h3><p class="sub" data-i18n="recentUsersSub">آخر 5 تسجيلات</p><div id="recentUsers" class="list"></div></div>
+        </div>
+      </section>
+
+      <!-- Users -->
+      <section class="sec" id="sec-users">
+        <div class="toolbar">
+          <input class="inp" id="userQ" type="search" data-i18n-ph="searchUsers" placeholder="ابحث بالاسم أو اسم المستخدم">
+          <select class="inp" id="userStatus">
+            <option value="" data-i18n="allStatuses">كل الحالات</option>
+            <option value="active" data-i18n="stActive">نشط</option>
+            <option value="disabled" data-i18n="stDisabled">معطّل</option>
+            <option value="banned" data-i18n="stBanned">محظور</option>
+          </select>
+          <button class="btn sm primary" id="userSearchBtn" type="button" data-i18n="search">بحث</button>
+        </div>
+        <div class="banner" data-i18n="usersGuard">لا يمكن حذف حساب المؤسس المحمي (wasal01)، والحذف النهائي متاح للمالك فقط ويُسجَّل في سجل التدقيق.</div>
+        <div class="list" id="userList"></div>
+        <button class="btn ghost sm hidden" id="userMore" type="button" data-i18n="loadMore">تحميل المزيد</button>
+      </section>
+
+      <!-- Content -->
+      <section class="sec" id="sec-content">
+        <div class="row between">
+          <div class="tabs" id="contentTabs">
+            <button class="tab on" type="button" data-ctab="posts" data-i18n="tabPosts">المنشورات</button>
+            <button class="tab" type="button" data-ctab="reels" data-i18n="tabReels">الريلز</button>
+            <button class="tab" type="button" data-ctab="stories" data-i18n="tabStories">القصص</button>
+            <button class="tab" type="button" data-ctab="comments" data-i18n="tabComments">التعليقات</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <input class="inp" id="contentQ" type="search" data-i18n-ph="searchContent" placeholder="ابحث في المحتوى">
+          <button class="btn sm primary" id="contentSearchBtn" type="button" data-i18n="search">بحث</button>
+        </div>
+        <div class="list" id="contentList"></div>
+        <button class="btn ghost sm hidden" id="contentMore" type="button" data-i18n="loadMore">تحميل المزيد</button>
+      </section>
+
+      <!-- Content Moderation -->
+      <section class="sec" id="sec-moderation">
+        <div class="tabs" id="modTabs">
+          <button class="tab on" type="button" data-mtab="queue" data-i18n="modTabQueue">قائمة المراجعة</button>
+          <button class="tab" type="button" data-mtab="appeals" data-i18n="modTabAppeals">الاعتراضات</button>
+          <button class="tab" type="button" data-mtab="sanctions" data-i18n="modTabSanctions">العقوبات</button>
+        </div>
+        <div id="modQueuePane">
+          <div class="tabs" id="modStatusTabs">
+            <button class="tab on" type="button" data-mst="review" data-i18n="modStReview">قيد المراجعة</button>
+            <button class="tab" type="button" data-mst="rejected" data-i18n="modStRejected">مرفوض</button>
+            <button class="tab" type="button" data-mst="needs_edit" data-i18n="modStNeedsEdit">يحتاج تعديل</button>
+            <button class="tab" type="button" data-mst="approved" data-i18n="modStApproved">مقبول</button>
+            <button class="tab" type="button" data-mst="removed" data-i18n="modStRemoved">مُزال</button>
+            <button class="tab" type="button" data-mst="" data-i18n="modStAll">الكل</button>
+          </div>
+          <div class="toolbar">
+            <input class="inp" id="modQ" type="search" data-i18n-ph="modSearchPh" placeholder="ابحث في المحتوى أو المستخدم">
+            <select class="inp" id="modSeverity">
+              <option value="" data-i18n="modSevAll">كل مستويات الخطورة</option>
+              <option value="critical" data-i18n="modSev_critical">حرج</option>
+              <option value="high" data-i18n="modSev_high">مرتفع</option>
+              <option value="medium" data-i18n="modSev_medium">متوسط</option>
+              <option value="low" data-i18n="modSev_low">منخفض</option>
+              <option value="none" data-i18n="modSev_none">لا يوجد</option>
+            </select>
+            <select class="inp" id="modType">
+              <option value="" data-i18n="modTypeAll">كل الأنواع</option>
+              <option value="post" data-i18n="modType_post">منشور</option>
+              <option value="comment" data-i18n="modType_comment">تعليق</option>
+              <option value="story" data-i18n="modType_story">قصة</option>
+              <option value="profile" data-i18n="modType_profile">ملف شخصي</option>
+              <option value="message" data-i18n="modType_message">رسالة (بلاغ)</option>
+            </select>
+            <button class="btn sm primary" id="modSearchBtn" type="button" data-i18n="search">بحث</button>
+          </div>
+          <div class="banner" data-i18n="modGuard">القرارات تُسجَّل باسم المشرف في سجل التدقيق. الحظر والاستغلال الجسيم يتطلبان قرارًا بشريًا؛ المراجعة الآلية لا تكتشف كل المخالفات والوسائط تُراجع بشريًا عند عدم توفر خدمة رؤية.</div>
+          <div class="row small muted" id="modCounts" style="margin-bottom:8px;flex-wrap:wrap;gap:6px"></div>
+          <div class="list" id="modList"></div>
+        </div>
+        <div id="modAppealsPane" class="hidden">
+          <div class="toolbar">
+            <select class="inp" id="modAppealStatus">
+              <option value="open" data-i18n="modAppealOpen">قيد الانتظار</option>
+              <option value="accepted" data-i18n="modAppealAccepted">مقبول</option>
+              <option value="rejected" data-i18n="modAppealRejected">مرفوض</option>
+              <option value="" data-i18n="modAll">الكل</option>
+            </select>
+            <button class="btn sm primary" id="modAppealRefresh" type="button" data-i18n="refresh">تحديث</button>
+          </div>
+          <div class="banner" data-i18n="modAppealGuard">قبول الاعتراض يعيد نشر المحتوى ويلغي العقوبة المرتبطة به. رفض الاعتراض يُبقي القرار كما هو. كل القرارات مسجلة.</div>
+          <div class="list" id="modAppealList"></div>
+        </div>
+        <div id="modSanctionsPane" class="hidden">
+          <div class="toolbar">
+            <select class="inp" id="modSanctionActive">
+              <option value="1" data-i18n="modActiveOnly">النشطة فقط</option>
+              <option value="" data-i18n="modAll">الكل</option>
+            </select>
+            <button class="btn sm primary" id="modSanctionRefresh" type="button" data-i18n="refresh">تحديث</button>
+          </div>
+          <div class="list" id="modSanctionList"></div>
+        </div>
+      </section>
+
+      <!-- Reports -->
+      <section class="sec" id="sec-reports">
+        <div class="toolbar">
+          <select class="inp" id="reportStatus">
+            <option value="" data-i18n="allStatuses">كل الحالات</option>
+            <option value="open" data-i18n="rpOpen">مفتوح</option>
+            <option value="reviewing" data-i18n="rpReviewing">قيد المراجعة</option>
+            <option value="resolved" data-i18n="rpResolved">تم الحل</option>
+            <option value="dismissed" data-i18n="rpDismissed">مرفوض</option>
+          </select>
+          <button class="btn sm primary" id="reportRefresh" type="button" data-i18n="refresh">تحديث</button>
+        </div>
+        <div class="list" id="reportList"></div>
+      </section>
+
+      <!-- Communities -->
+      <section class="sec" id="sec-communities">
+        <div class="card" id="commFormCard">
+          <h3 data-i18n="commAdd">إضافة مجتمع / مجموعة</h3>
+          <p class="sub" data-i18n="commAddSub">تظهر المجموعات في تطبيق SOCIA ضمن تبويب المجتمعات عند تفعيلها</p>
+          <div class="row" style="gap:8px">
+            <input class="inp" id="commSlug" placeholder="slug" style="flex:1;min-width:140px" dir="ltr">
+            <input class="inp" id="commName" data-i18n-ph="commName" placeholder="الاسم" style="flex:2;min-width:160px">
+          </div>
+          <input class="inp" id="commDesc" data-i18n-ph="commDesc" placeholder="الوصف" style="margin-top:8px">
+          <div class="row" style="margin-top:8px">
+            <select class="inp" id="commKind" style="flex:1"><option value="group" data-i18n="kindGroup">مجموعة</option><option value="tag" data-i18n="kindTag">مجتمع وسم</option></select>
+            <select class="inp" id="commVis" style="flex:1"><option value="public" data-i18n="visPublic">عام</option><option value="private" data-i18n="visPrivate">خاص</option></select>
+            <button class="btn primary sm" id="commAddBtn" type="button" data-i18n="add">إضافة</button>
+          </div>
+        </div>
+        <div class="list" id="commList"></div>
+      </section>
+
+      <!-- Admins -->
+      <section class="sec" id="sec-admins">
+        <div class="banner" data-i18n="adminsGuard">المالك يملك كل الصلاحيات، وصلاحيات المشرفين محدودة حسب الدور وتُتحقق على الخادم في كل طلب.</div>
+        <div class="card" id="adminFormCard">
+          <h3 data-i18n="adminAdd">إضافة مشرف</h3>
+          <p class="sub" data-i18n="adminAddSub">كلمة المرور 10 أحرف على الأقل، ويمكن للمشرف تفعيل المصادقة الثنائية من أيقونة الأمان</p>
+          <div class="row" style="gap:8px">
+            <input class="inp" id="newAdmUser" placeholder="username" style="flex:1;min-width:140px" dir="ltr" autocapitalize="none">
+            <input class="inp" id="newAdmName" data-i18n-ph="displayName" placeholder="الاسم الظاهر" style="flex:1;min-width:140px">
+          </div>
+          <div class="row" style="gap:8px;margin-top:8px">
+            <input class="inp" id="newAdmPass" type="password" data-i18n-ph="tempPassword" placeholder="كلمة مرور مؤقتة" style="flex:2;min-width:150px" autocomplete="new-password">
+            <select class="inp" id="newAdmRole" style="flex:1"></select>
+          </div>
+          <div class="checks" id="adminPerms" style="margin-top:10px"></div>
+          <button class="btn primary sm" id="adminAddBtn" type="button" style="margin-top:10px" data-i18n="addAdmin">إضافة المشرف</button>
+        </div>
+        <div class="list" id="adminList"></div>
+      </section>
+
+      <!-- Settings -->
+      <section class="sec" id="sec-settings">
+        <div class="card">
+          <h3 data-i18n="appSettings">إعدادات التطبيق</h3>
+          <p class="sub" data-i18n="appSettingsSub">التغييرات تُطبَّق فورًا وتُسجَّل في سجل التدقيق</p>
+          <div id="settingsForm" class="list"></div>
+          <button class="btn primary sm" id="saveSettings" type="button" style="margin-top:12px" data-i18n="save">حفظ</button>
+        </div>
+      </section>
+
+      <!-- Audit -->
+      <section class="sec" id="sec-audit">
+        <div class="toolbar">
+          <input class="inp" id="auditAction" type="search" placeholder="user.status, settings.update..." data-i18n-ph="auditFilter" dir="ltr">
+          <button class="btn sm primary" id="auditRefresh" type="button" data-i18n="refresh">تحديث</button>
+        </div>
+        <div class="list" id="auditList"></div>
+        <button class="btn ghost sm hidden" id="auditMore" type="button" data-i18n="loadMore">تحميل المزيد</button>
+      </section>
+
+      <!-- Economy -->
+      <section class="sec" id="sec-economy">
+        <div class="banner" id="economyBanner"></div>
+        <div class="card">
+          <h3 data-i18n="flagsTitle">مفاتيح الميزات المالية</h3>
+          <p class="sub" data-i18n="flagsSub">مغلقة مركزيًا. لا يمكن تفعيل أي ميزة إلا بمفتاح الخادم ECONOMY_ENABLED وتأكيد صريح.</p>
+          <div class="list" id="economyFlags"></div>
+        </div>
+        <div class="grid2">
+          <div class="card"><h3 data-i18n="plansTitle">خطط الاشتراك (قريبًا)</h3><p class="sub" data-i18n="plansSub">لا توجد أسعار أو تفعيل حاليًا</p><div class="list" id="economyPlans"></div></div>
+          <div class="card"><h3 data-i18n="walletTitle">المحفظة والإيرادات</h3><p class="sub" data-i18n="walletSub">جاهزة للمستقبل — غير مفعّلة</p><div id="economyCounts"></div></div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- ============ MODALS ============ -->
+<div class="modal" id="confirmModal" role="dialog" aria-modal="true">
+  <div class="mcard">
+    <h3 id="confirmTitle">—</h3>
+    <p id="confirmText">—</p>
+    <div class="field" id="confirmReasonWrap"><input class="inp" id="confirmReason" data-i18n-ph="reasonPh" placeholder="السبب (اختياري)"></div>
+    <div class="row" style="justify-content:flex-end">
+      <button class="btn ghost" id="confirmCancel" type="button" data-i18n="cancel">إلغاء</button>
+      <button class="btn danger" id="confirmOk" type="button" data-i18n="confirm">تأكيد</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="securityModal" role="dialog" aria-modal="true">
+  <div class="mcard" id="securityBody"></div>
+</div>
+<div class="modal" id="adminModal" role="dialog" aria-modal="true">
+  <div class="mcard" id="adminModalBody"></div>
+</div>
+
+<div class="toast" id="toast"><span></span></div>
+
+<script src="/admin/admin-i18n.js" defer></script>
+<script src="/admin/admin.js" defer></script>
+</body>
+</html>
