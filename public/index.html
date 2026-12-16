@@ -4,1242 +4,709 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<link rel="icon" href="data:,">
-<title>وصال</title>
+<meta name="theme-color" content="#07060A">
+<meta name="description" content="سوشيا SOCIA — مساحتك الاجتماعية، بذكاء وبلا فوضى.">
+<title>سوشيا | SOCIA</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="mask-icon" href="/icon.svg" color="#8B5CF6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="SOCIA">
+<meta name="application-name" content="SOCIA">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-startup-image" media="(device-width: 440px) and (device-height: 956px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1320x2868.png">
+<link rel="apple-touch-startup-image" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1290x2796.png">
+<link rel="apple-touch-startup-image" media="(device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1206x2622.png">
+<link rel="apple-touch-startup-image" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1179x2556.png">
+<link rel="apple-touch-startup-image" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1170x2532.png">
+<link rel="apple-touch-startup-image" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1242x2688.png">
+<link rel="apple-touch-startup-image" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)" href="/splash-1125x2436.png">
+<link rel="apple-touch-startup-image" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="/splash-828x1792.png">
+<link rel="apple-touch-startup-image" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="/splash-750x1334.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-<style>
-:root{
-  --bg:#0a0608; --bg2:#140a0f; --card:#1a0e14; --line:#2c1a22;
-  --txt:#fff5f0; --mut:#b99aa4; --acc:#ff7a1a; --acc2:#c2183f; --acc3:#7a1030;
-  --grad:linear-gradient(45deg,#ffb01a,#ff7a1a 35%,#e02a4e 70%,#8e1240);
-  --navh:58px;
-}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:'Cairo',system-ui,sans-serif}
-body.locked{overflow:hidden;height:100dvh}
-body.locked #app,body.locked #bottomnav{display:none}
-button{font-family:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
-input,textarea{font-family:inherit;color:var(--txt)}
-img,video{display:block}
-::-webkit-scrollbar{width:0;height:0}
-
-/* ---------- shell ---------- */
-#app{display:flex;min-height:100dvh}
-#side{display:none}
-#main{flex:1;min-width:0;max-width:560px;margin:0 auto;width:100%;position:relative}
-.screen{display:none;padding-bottom:calc(var(--navh) + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 8px)}
-.screen.on{display:block}
-@media(min-width:900px){
-  #side{display:flex;flex-direction:column;gap:6px;width:240px;flex:none;padding:26px 16px;border-inline-end:1px solid var(--line);position:sticky;top:0;height:100dvh}
-  #side .logo{font-size:34px;font-weight:900;padding:0 12px 22px;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-  .snav{display:flex;align-items:center;gap:14px;padding:11px 12px;border-radius:12px;font-size:16px;font-weight:600;text-align:start;width:100%}
-  .snav:hover{background:var(--card)} .snav.on{font-weight:900}
-  .snav svg{width:26px;height:26px;flex:none}
-  #bottomnav{display:none!important}
-  .screen{padding-bottom:24px}
-  #main{max-width:600px}
-}
-
-/* ---------- top bar ---------- */
-.topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;justify-content:space-between;padding:10px 16px;background:rgba(10,6,8,.92);backdrop-filter:blur(14px)}
-.wordmark{font-size:30px;font-weight:900;line-height:1;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.topacts{display:flex;gap:20px;align-items:center}
-.iconbtn{position:relative;width:38px;height:38px;display:grid;place-items:center}
-.iconbtn svg{width:27px;height:27px}
-.badge{position:absolute;top:1px;inset-inline-end:0;background:#ff2e4d;color:#fff;font-size:10px;font-weight:800;min-width:17px;height:17px;border-radius:99px;display:grid;place-items:center;padding:0 4px}
-
-/* ---------- stories ---------- */
-.stories{display:flex;gap:16px;overflow-x:auto;padding:12px 16px 14px;scrollbar-width:none}
-.story{flex:none;width:66px;text-align:center}
-.ring{display:block;width:66px;height:66px;border-radius:50%;padding:3px;background:var(--grad);flex:none}
-.ring.seen{background:#3a2630}
-.ring .in{display:block;width:100%;height:100%;border-radius:50%;border:3px solid var(--bg);overflow:hidden;background:var(--card)}
-.ring video,.ring .av{width:100%;height:100%;object-fit:cover;font-size:15px}
-.story span{display:block;font-size:11px;margin-top:5px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.av{border-radius:50%;display:grid;place-items:center;font-weight:900;color:#fff;flex:none}
-
-/* ---------- feed ---------- */
-.post{border-top:1px solid var(--line);padding:12px 0 16px}
-.phead{display:flex;align-items:center;gap:10px;padding:0 14px 10px}
-.phead .ring{width:38px;height:38px;padding:2px}
-.phead .ring .in{border-width:2px}
-.puser{font-weight:800;font-size:14px;line-height:1.2}
-.ploc{font-size:12px;color:var(--mut)}
-.phead .dots{margin-inline-start:auto;width:36px;height:36px;display:grid;place-items:center}
-.pmedia{position:relative;background:#000;aspect-ratio:4/5;overflow:hidden}
-.pmedia video{width:100%;height:100%;object-fit:cover}
-.pmedia .mute{position:absolute;bottom:12px;inset-inline-end:12px;width:32px;height:32px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center;font-size:14px}
-.burst{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;opacity:0}
-.burst svg{width:96px;height:96px;fill:#fff;filter:drop-shadow(0 6px 24px rgba(0,0,0,.5))}
-.burst.go{animation:burst .7s ease}
-@keyframes burst{0%{opacity:0;transform:scale(.4)}25%{opacity:1;transform:scale(1.15)}55%{transform:scale(.95)}100%{opacity:0;transform:scale(1.05)}}
-.pacts{display:flex;align-items:center;gap:4px;padding:8px 10px 2px}
-.pacts button{width:40px;height:40px;display:grid;place-items:center}
-.pacts svg{width:27px;height:27px}
-.pacts .save{margin-inline-start:auto}
-.liked svg{fill:#ff2e4d;stroke:#ff2e4d}
-.saved svg{fill:#fff}
-.plikes{padding:2px 16px;font-weight:800;font-size:14px}
-.pcap{padding:2px 16px;font-size:14px;line-height:1.55}
-.pcap b{font-weight:800}
-.pcap .tags{color:#ffb27a}
-.pcomments{padding:2px 16px;color:var(--mut);font-size:14px;text-align:start}
-.ptime{padding:2px 16px;color:var(--mut);font-size:11px}
-
-/* ---------- bottom nav ---------- */
-#bottomnav{position:fixed;bottom:0;left:0;right:0;z-index:40;background:rgba(10,6,8,.96);backdrop-filter:blur(14px);border-top:1px solid var(--line);
-  padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
-#bottomnav .row{max-width:560px;margin:0 auto;height:var(--navh);display:flex;align-items:center;justify-content:space-around}
-#bottomnav button{width:52px;height:48px;display:grid;place-items:center;position:relative}
-#bottomnav svg{width:27px;height:27px}
-#bottomnav .on svg{stroke-width:2.6}
-#bottomnav .navav{width:28px;height:28px;font-size:13px;border:2px solid transparent}
-#bottomnav .on .navav{border-color:#fff}
-
-/* ---------- explore ---------- */
-.searchbar{margin:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;align-items:center;gap:8px;padding:0 12px}
-.searchbar svg{width:19px;height:19px;flex:none;stroke:var(--mut)}
-.searchbar input{flex:1;background:none;border:0;outline:0;height:42px;font-size:15px}
-.searchbar input::placeholder{color:var(--mut)}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
-.cell{position:relative;aspect-ratio:3/4;background:#1c1016;overflow:hidden;padding:0;width:100%}
-.cell video{width:100%;height:100%;object-fit:cover}
-.cell .rc{position:absolute;top:7px;inset-inline-start:7px;width:18px;height:18px;filter:drop-shadow(0 1px 4px rgba(0,0,0,.7))}
-.cell .views{position:absolute;bottom:7px;inset-inline-start:8px;font-size:12px;font-weight:800;text-shadow:0 1px 6px #000}
-.acct{display:flex;align-items:center;gap:12px;padding:10px 16px;width:100%;text-align:start}
-.acct .av{width:46px;height:46px;font-size:18px}
-.acct .nm{font-weight:800;font-size:14px}.acct .sb{color:var(--mut);font-size:13px}
-.followbtn{margin-inline-start:auto;background:var(--grad);color:#fff;font-weight:800;font-size:13px;padding:8px 18px;border-radius:10px;min-height:36px}
-.followbtn.ing{background:var(--card);border:1px solid var(--line);color:var(--txt)}
-
-/* ---------- reels ---------- */
-#scr-reels{padding-bottom:0}
-#reelswrap{height:calc(100dvh - var(--navh) - max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));overflow-y:auto;scroll-snap-type:y mandatory;scrollbar-width:none;background:#000}
-@media(min-width:900px){#reelswrap{height:100dvh}}
-.reel{position:relative;height:100%;scroll-snap-align:start;scroll-snap-stop:always;background:#000;overflow:hidden}
-.reel video{width:100%;height:100%;object-fit:cover}
-.reel .shade{position:absolute;inset:auto 0 0 0;height:45%;background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none}
-.reel .rmeta{position:absolute;bottom:18px;inset-inline-start:14px;inset-inline-end:78px;z-index:2}
-.reel .ruser{display:flex;align-items:center;gap:9px;font-weight:800;font-size:15px}
-.reel .ruser .av{width:34px;height:34px;font-size:14px;border:1.5px solid #fff}
-.reel .ruser .followbtn{margin:0;padding:5px 14px;min-height:32px;background:transparent;border:1.5px solid #fff}
-.reel .ruser .followbtn.ing{background:rgba(255,255,255,.18)}
-.reel .rcap{margin-top:9px;font-size:14px;line-height:1.55;text-shadow:0 1px 8px rgba(0,0,0,.6)}
-.reel .rcap .tags{color:#ffd9b8;font-weight:700}
-.reel .rmusic{margin-top:7px;font-size:12.5px;display:flex;gap:6px;align-items:center;color:#ffe9dc}
-.rrail{position:absolute;bottom:16px;inset-inline-end:8px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:16px}
-.rrail button{width:46px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;font-weight:700;text-shadow:0 1px 6px #000}
-.rrail svg{width:31px;height:31px;filter:drop-shadow(0 2px 8px rgba(0,0,0,.6))}
-.rrail .liked svg{fill:#ff2e4d;stroke:#ff2e4d}
-.rrail .saved svg{fill:#fff}
-.reelshead{position:absolute;top:0;inset-inline:0;z-index:3;display:flex;align-items:center;justify-content:space-between;padding:14px 16px;font-size:21px;font-weight:900;text-shadow:0 2px 10px rgba(0,0,0,.7);pointer-events:none}
-.reelshead button{pointer-events:auto;width:38px;height:38px;display:grid;place-items:center}
-#scr-reels{position:relative}
-
-/* ---------- profile ---------- */
-.profhead{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 4px}
-.profhead .uname{font-size:20px;font-weight:900;display:flex;align-items:center;gap:6px}
-.profstats{display:flex;align-items:center;gap:8px;padding:14px 16px 6px}
-.profstats .ring{width:86px;height:86px;padding:3px}
-.profstats .ring .av{width:100%;height:100%;font-size:34px}
-.stats{flex:1;display:flex;justify-content:space-around;text-align:center}
-.stats b{display:block;font-size:17px}.stats span{font-size:13px;color:var(--mut)}
-.bio{padding:6px 16px;font-size:14px;line-height:1.6}
-.bio b{font-weight:800}
-.profbtns{display:flex;gap:8px;padding:10px 16px 14px}
-.profbtns button{flex:1;background:var(--card);border:1px solid var(--line);border-radius:10px;font-weight:800;font-size:14px;min-height:38px}
-.profbtns .prim{background:var(--grad);border:0;color:#fff}
-.ptabs{display:flex;border-top:1px solid var(--line)}
-.ptabs button{flex:1;height:46px;display:grid;place-items:center;border-bottom:2px solid transparent;color:var(--mut)}
-.ptabs button.on{border-color:#fff;color:#fff}
-.ptabs svg{width:24px;height:24px}
-.empty{padding:56px 30px;text-align:center;color:var(--mut);line-height:1.8}
-.empty b{color:var(--txt);font-size:18px;display:block;margin-bottom:4px}
-
-/* ---------- overlays / sheets ---------- */
-.overlay{position:fixed;inset:0;z-index:60;background:var(--bg);display:none;flex-direction:column}
-.overlay.on{display:flex}
-.ovinner{max-width:560px;width:100%;margin:0 auto;display:flex;flex-direction:column;height:100%;min-height:0}
-.ovhead{display:flex;align-items:center;gap:14px;padding:12px 14px;border-bottom:1px solid var(--line)}
-.ovhead h2{font-size:18px;margin:0;font-weight:900;flex:1}
-.back{width:38px;height:38px;display:grid;place-items:center}
-.back svg{width:24px;height:24px}
-.ovbody{flex:1;overflow-y:auto;min-height:0}
-.sheetwrap{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.6);display:none;align-items:flex-end;justify-content:center}
-.sheetwrap.on{display:flex}
-.sheet{background:var(--bg2);width:100%;max-width:560px;border-radius:20px 20px 0 0;max-height:82dvh;display:flex;flex-direction:column;
-  padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
-.sheet .grab{width:42px;height:4px;border-radius:99px;background:#4a303c;margin:10px auto 4px}
-.sheet h3{text-align:center;margin:6px 0 10px;font-size:16px;font-weight:900}
-.cmt{display:flex;gap:11px;padding:10px 16px;align-items:flex-start}
-.cmt .av{width:36px;height:36px;font-size:14px}
-.cmt .ct{flex:1;font-size:14px;line-height:1.55}
-.cmt .ct b{font-weight:800}
-.cmt .cm{color:var(--mut);font-size:12px;margin-top:2px}
-.cmt .heart{width:34px;height:34px;display:grid;place-items:center;color:var(--mut)}
-.cmt .heart svg{width:16px;height:16px}
-.cmt .heart.liked{color:#ff2e4d}.cmt .heart.liked svg{fill:#ff2e4d;stroke:#ff2e4d}
-.addcmt{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--line)}
-.addcmt .av{width:34px;height:34px;font-size:13px}
-.addcmt input{flex:1;background:none;border:0;outline:0;font-size:14px;height:38px}
-.addcmt .send{color:var(--acc);font-weight:900;font-size:14px;padding:8px 6px}
-.notif{display:flex;align-items:center;gap:12px;padding:11px 16px;width:100%;text-align:start}
-.notif .av{width:46px;height:46px;font-size:17px}
-.notif .nt{flex:1;font-size:14px;line-height:1.5}
-.notif .nt b{font-weight:800}.notif .nt span{color:var(--mut)}
-.notif .thumb{width:46px;height:46px;border-radius:8px;overflow:hidden;flex:none;background:#000}
-.notif .thumb video{width:100%;height:100%;object-fit:cover}
-.secttl{padding:16px 16px 4px;font-weight:900;font-size:15px}
-
-/* messages */
-.msgrow{display:flex;align-items:center;gap:12px;padding:11px 16px;width:100%;text-align:start}
-.msgrow .avwrap{position:relative;flex:none}
-.msgrow .av{width:54px;height:54px;font-size:20px}
-.dot{position:absolute;bottom:1px;inset-inline-end:1px;width:15px;height:15px;border-radius:50%;background:#2ee06f;border:3px solid var(--bg)}
-.msgrow .mn{font-weight:800;font-size:15px}
-.msgrow .mp{color:var(--mut);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:230px}
-.msgrow .unread{margin-inline-start:auto;width:9px;height:9px;border-radius:50%;background:var(--acc);flex:none}
-.chatlog{flex:1;overflow-y:auto;padding:16px 14px;display:flex;flex-direction:column;gap:8px;min-height:0}
-.bub{max-width:74%;padding:10px 14px;border-radius:20px;font-size:14.5px;line-height:1.55}
-.bub.me{align-self:flex-start;background:var(--grad);color:#fff;border-bottom-inline-start-radius:6px}
-.bub.them{align-self:flex-end;background:var(--card);border:1px solid var(--line);border-bottom-inline-end-radius:6px}
-.chatbar{display:flex;gap:9px;padding:10px 12px;border-top:1px solid var(--line);padding-bottom:calc(10px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
-.chatbar input{flex:1;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:0 16px;height:44px;outline:0;font-size:14.5px}
-.chatbar .send{background:var(--grad);color:#fff;font-weight:900;border-radius:99px;padding:0 20px;min-height:44px}
-
-/* create */
-.drop{margin:16px;border:1.5px dashed #5a3547;border-radius:18px;padding:34px 20px;text-align:center;color:var(--mut);line-height:1.8;width:calc(100% - 32px)}
-.drop b{color:var(--txt);font-size:17px;display:block}
-#createPreview{margin:16px;border-radius:16px;overflow:hidden;background:#000;display:none}
-#createPreview video,#createPreview img{width:100%;max-height:46dvh;object-fit:contain}
-.field{margin:0 16px 12px}
-.field label{display:block;font-size:13px;color:var(--mut);margin-bottom:6px;font-weight:700}
-.field input,.field textarea{width:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:15px;outline:0;resize:none}
-.bigbtn{margin:6px 16px 18px;background:var(--grad);color:#fff;font-weight:900;font-size:16px;border-radius:13px;min-height:50px;width:calc(100% - 32px)}
-.bigbtn:disabled{opacity:.45}
-.hint{margin:0 16px 14px;color:var(--mut);font-size:12.5px;text-align:center}
-
-/* story viewer */
-#storyView{background:#000;z-index:80}
-#storyView .ovinner{position:relative}
-#storyMedia{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.sprog{position:absolute;top:12px;inset-inline:12px;display:flex;gap:5px;z-index:3}
-.sprog i{flex:1;height:3px;border-radius:99px;background:rgba(255,255,255,.35);overflow:hidden}
-.sprog i b{display:block;height:100%;width:0;background:#fff}
-.shead{position:absolute;top:26px;inset-inline:14px;z-index:3;display:flex;align-items:center;gap:10px;text-shadow:0 1px 8px #000}
-.shead .av{width:36px;height:36px;font-size:14px;border:1.5px solid #fff}
-.shead b{font-size:14px}.shead span{color:#e8d5dc;font-size:12.5px}
-.shead .x{margin-inline-start:auto;width:38px;height:38px;display:grid;place-items:center;font-size:22px}
-.stap{position:absolute;top:0;bottom:0;width:32%;z-index:2}
-.sreply{position:absolute;bottom:0;inset-inline:0;z-index:3;display:flex;gap:10px;padding:14px;padding-bottom:calc(14px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
-.sreply input{flex:1;background:transparent;border:1.5px solid rgba(255,255,255,.75);border-radius:99px;padding:0 16px;height:46px;outline:0;color:#fff}
-.sreply input::placeholder{color:#f3e2e8}
-.sreply button{width:46px;height:46px;display:grid;place-items:center}
-.sreply svg{width:27px;height:27px}
-
-/* login */
-#login{position:fixed;inset:0;z-index:100;background:radial-gradient(120% 70% at 50% 0%,#3d0f24 0%,var(--bg) 62%);display:flex;align-items:center;justify-content:center;padding:22px}
-#login.off{display:none}
-.lbox{width:100%;max-width:380px;text-align:center}
-.lbox .wordmark{font-size:64px}
-.lbox .sub{color:var(--mut);margin:6px 0 30px;font-size:15px}
-.lbox input{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:15px;outline:0;margin-bottom:11px;text-align:start}
-.lbox input:focus{border-color:var(--acc)}
-.lbtn{width:100%;background:var(--grad);color:#fff;font-weight:900;font-size:16px;border-radius:12px;min-height:50px;margin-top:4px}
-.lswitch{margin-top:20px;color:var(--mut);font-size:14px}
-.lswitch button{color:var(--acc);font-weight:900;padding:8px 4px}
-.lfoot{margin-top:34px;color:#7d5f6b;font-size:13px;line-height:1.9}
-
-#toast{position:fixed;bottom:calc(var(--navh) + 18px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));left:50%;transform:translate(-50%,16px);
-  background:#2a1620;border:1px solid #4a2a3a;color:var(--txt);padding:11px 20px;border-radius:99px;font-size:14px;font-weight:700;z-index:120;opacity:0;pointer-events:none;transition:.25s;white-space:nowrap}
-#toast.go{opacity:1;transform:translate(-50%,0)}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-</style>
+<link rel="preload" as="style" href="/styles.css">
+<link rel="preload" as="script" href="/app.js">
+<link rel="preload" as="image" href="/logo.svg">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<noscript><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet"></noscript>
+<link rel="stylesheet" href="/styles.css">
 </head>
-<body class="locked">
+<body>
 
-<!-- ===== login ===== -->
-<div id="login">
-  <div class="lbox">
-    <div class="wordmark">وصال</div>
-    <div class="sub">تطبيق أبو عبيدة وأبو حمد الشرقية</div>
-    <input id="liUser" value="" placeholder="مثال: user123" autocomplete="username" aria-label="اسم المستخدم">
-    <input id="liName" value="" placeholder="الاسم" style="display:none" aria-label="الاسم">
-    <input id="liPass" type="password" placeholder="كلمة المرور" autocomplete="current-password" aria-label="كلمة المرور">
-    <button class="lbtn" id="liGo">تسجيل الدخول</button>
-    <div class="lswitch"><span id="liSwitchTxt">ما عندك حساب؟</span> <button id="liSwitch">إنشاء حساب</button></div>
-    <div class="lfoot">قصص · ريلز · رسائل · منشورات<br>وصال — مكانك مع ناسك</div>
+<!-- ============ SPLASH ============ -->
+<div id="splash" aria-hidden="true">
+  <div class="splash-mark"><img src="/logo.svg" alt=""></div>
+  <div class="splash-word">SOCIA</div>
+  <div class="splash-line"></div>
+</div>
+
+<!-- ============ WELCOME + AUTH ============ -->
+<div id="authScreen">
+  <aside class="auth-art" aria-hidden="true">
+    <div class="aa-glow"></div>
+    <div class="aa-mark"><img src="/logo.svg" alt=""></div>
+    <div class="aa-word">SOCIA</div>
+    <p class="aa-line" data-i18n="welcomeSub"></p>
+    <div class="aa-chips">
+      <span data-i18n="wf1T"></span><span data-i18n="wf2T"></span><span data-i18n="wf3T"></span>
+    </div>
+    <div class="aa-foot" data-i18n="brandTag"></div>
+  </aside>
+
+  <div class="auth-panel">
+    <div class="auth-top">
+      <div class="auth-brand">
+        <span class="brand">
+          <span class="brand-mark"><img src="/logo.svg" alt=""></span>
+          <span class="brand-word sm">SOCIA</span>
+        </span>
+        <div class="origin-strip" id="originStrip" dir="ltr" lang="en">
+          <span class="pin" data-ic="pin"></span>
+          <span class="origin-text">Syrian | Al-Hasakah 🇸🇾</span>
+        </div>
+      </div>
+      <button class="lang-pill" id="authLang" type="button" data-lang-toggle><span data-ic="globe"></span><span class="lang-lbl" data-i18n="langName"></span></button>
+    </div>
+
+    <section class="auth-view on" id="view-welcome">
+      <div class="welcome-hero">
+        <span class="welcome-kicker"><i></i><span data-i18n="welcomeKicker"></span></span>
+        <h1 class="welcome-title" data-i18n="welcomeTitle"></h1>
+        <p class="welcome-sub" data-i18n="welcomeSub"></p>
+        <div class="welcome-cta">
+          <button class="btn primary lg block" id="wStart" type="button" data-i18n="welcomeStart"></button>
+          <button class="btn ghost lg block" id="wLogin" type="button" data-i18n="welcomeLogin"></button>
+        </div>
+        <button class="w-install" id="wInstall" type="button"><span data-ic="download"></span><span data-i18n="installCta"></span></button>
+        <div class="legal-links"><a href="/privacy.html" target="_blank" rel="noopener" data-i18n="legalPrivacy"></a><span>·</span><a href="/terms.html" target="_blank" rel="noopener" data-i18n="legalTerms"></a></div>
+        <div class="welcome-features">
+          <div class="wf">
+            <span class="wf-ic" data-ic="reels"></span>
+            <div><b data-i18n="wf1T"></b><span data-i18n="wf1S"></span></div>
+          </div>
+          <div class="wf">
+            <span class="wf-ic" data-ic="users"></span>
+            <div><b data-i18n="wf2T"></b><span data-i18n="wf2S"></span></div>
+          </div>
+          <div class="wf">
+            <span class="wf-ic gold" data-ic="shield"></span>
+            <div><b data-i18n="wf3T"></b><span data-i18n="wf3S"></span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="auth-view" id="view-auth">
+      <button class="link auth-back" id="authBack" type="button"><span class="ai-back" data-ic="back"></span><span data-i18n="authBack"></span></button>
+      <div class="auth-card">
+        <h2 class="auth-title" id="authTitle"></h2>
+        <p class="auth-sub" id="authSub"></p>
+        <div class="seg" role="tablist">
+          <button id="tabLogin" class="on" type="button" role="tab" aria-selected="true" data-i18n="authLoginTab"></button>
+          <button id="tabSignup" type="button" role="tab" aria-selected="false" data-i18n="authSignupTab"></button>
+        </div>
+        <form id="authForm" novalidate>
+          <div class="field hidden" id="nameField">
+            <label for="liName" data-i18n="authNameLabel"></label>
+            <input id="liName" name="name" maxlength="60" autocomplete="name" data-i18n-ph="authNamePh">
+          </div>
+          <div class="field">
+            <label for="liUser" data-i18n="authUserLabel"></label>
+            <div class="input-wrap">
+              <span class="ic" data-ic="user"></span>
+              <input class="input" id="liUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30" data-i18n-ph="authUserPh">
+            </div>
+            <div class="field-hint hidden" id="userHint" data-i18n="authUserHint"></div>
+          </div>
+          <div class="field">
+            <label for="liPass" data-i18n="authPassLabel"></label>
+            <div class="input-wrap">
+              <span class="ic" data-ic="lock"></span>
+              <input class="input" id="liPass" name="password" type="password" autocomplete="current-password" maxlength="72" data-i18n-ph="authPassPh">
+              <button class="peek" id="passPeek" type="button" aria-label="" data-ic="eye"></button>
+            </div>
+          </div>
+          <div class="auth-error" id="authErr" role="alert"><span data-ic="alert"></span><span id="authErrTxt"></span></div>
+          <button class="btn primary lg block" id="liGo" type="submit"><span class="lbl" data-i18n="authLoginBtn"></span></button>
+        </form>
+        <div class="auth-alt"><button class="link" id="liSwitch" type="button" data-i18n="authSwitchToSignup"></button></div>
+      </div>
+      <div class="auth-foot">SOCIA · <span data-i18n="brandTag"></span></div>
+    </section>
   </div>
 </div>
 
+<!-- ============ APP ============ -->
 <div id="app">
-  <!-- desktop sidebar -->
-  <aside id="side">
-    <div class="logo">وصال</div>
-    <button class="snav on" data-go="home"></button>
-    <button class="snav" data-go="explore"></button>
-    <button class="snav" data-go="create"></button>
-    <button class="snav" data-go="reels"></button>
-    <button class="snav" data-go="notifs"></button>
-    <button class="snav" data-go="msgs"></button>
-    <button class="snav" data-go="profile"></button>
+  <aside id="side" aria-label="SOCIA">
+    <div class="side-brand">
+      <span class="brand-mark"><img src="/logo.svg" alt=""></span>
+      <span class="brand-word sm">SOCIA</span>
+    </div>
+    <button class="snav on" type="button" data-go="home"><span data-ic="home"></span><span data-i18n="navHome"></span></button>
+    <button class="snav" type="button" data-go="explore"><span data-ic="search"></span><span data-i18n="navExplore"></span></button>
+    <button class="snav" type="button" data-go="reels"><span data-ic="reels"></span><span data-i18n="navReels"></span></button>
+    <button class="snav" type="button" data-go="communities"><span data-ic="users"></span><span data-i18n="navCommunities"></span></button>
+    <button class="snav" type="button" data-open="create"><span data-ic="plus"></span><span data-i18n="navCreate"></span></button>
+    <button class="snav" type="button" data-open="notifs"><span data-ic="heart"></span><span data-i18n="navNotifs"></span><span class="snav-dot hidden" id="sideNotifDot"></span></button>
+    <button class="snav" type="button" data-open="msgs"><span data-ic="msg"></span><span data-i18n="navMsgs"></span><span class="snav-dot hidden" id="sideMsgDot"></span></button>
+    <div class="side-sep"></div>
+    <button class="snav install-cta" type="button" data-install-open><span data-ic="download"></span><span data-i18n="installNow"></span></button>
+    <button class="snav" type="button" data-open="settings"><span data-ic="settings"></span><span data-i18n="navSettings"></span></button>
+    <button class="side-profile" type="button" data-go="profile" id="sideProfile">
+      <span class="av" id="sideAv">و</span>
+      <span class="meta"><b id="sideName"></b><span id="sideUname"></span></span>
+    </button>
   </aside>
 
   <main id="main">
-    <!-- ===== home ===== -->
+    <!-- HOME -->
     <section class="screen on" id="scr-home">
-      <div class="topbar">
-        <div class="wordmark">وصال</div>
+      <header class="topbar">
+        <span class="brand">
+          <span class="brand-mark"><img src="/logo.svg" alt=""></span>
+          <span class="brand-word sm">SOCIA</span>
+        </span>
         <div class="topacts">
-          <button class="iconbtn" data-open="notifs" aria-label="الإشعارات"></button>
-          <button class="iconbtn" data-open="msgs" aria-label="الرسائل"></button>
+          <button class="iconbtn install-cta" type="button" data-install-open aria-label="" data-i18n-aria="installNow" data-i18n-title="installNow"><span data-ic="download"></span></button>
+          <button class="iconbtn" type="button" data-go="communities" aria-label="" data-i18n-aria="navCommunities"><span data-ic="users"></span></button>
+          <button class="iconbtn" type="button" data-open="notifs" aria-label="" data-i18n-aria="navNotifs"><span data-ic="heart"></span><span class="dot hidden" id="topNotifDot"></span></button>
+          <button class="iconbtn" type="button" data-open="msgs" aria-label="" data-i18n-aria="navMsgs"><span data-ic="msg"></span><span class="dot hidden" id="topMsgDot"></span></button>
         </div>
+      </header>
+      <div class="home-head">
+        <div>
+          <h1 data-i18n="navHome"></h1>
+          <div class="sub" data-i18n="brandTag"></div>
+        </div>
+        <button class="btn gold sm" type="button" data-open="create"><span data-ic="plus"></span><span data-i18n="navCreate"></span></button>
       </div>
-      <div class="stories" id="stories"></div>
-      <div id="feed"></div>
+      <div class="stories-wrap"><div class="stories" id="stories" aria-label=""></div></div>
+      <div class="feed" id="feed" aria-live="polite"></div>
     </section>
 
-    <!-- ===== explore ===== -->
+    <!-- EXPLORE -->
     <section class="screen" id="scr-explore">
-      <div class="searchbar"><span data-ic="search"></span><input id="searchIn" placeholder="ابحث عن حساب أو وسم أو ريلز"></div>
-      <div id="searchAccts"></div>
-      <div class="grid" id="exploreGrid"></div>
+      <div class="page-pad page-head">
+        <h1 class="page-title" data-i18n="exploreTitle"></h1>
+        <p class="page-sub" data-i18n="exploreSub"></p>
+      </div>
+      <div class="searchbar">
+        <span class="ic" data-ic="search"></span>
+        <input id="searchIn" type="search" autocomplete="off" maxlength="50" data-i18n-ph="exploreSearchPh" aria-label="">
+      </div>
+      <div class="chips" id="exploreChips" role="tablist">
+        <button class="chip on" type="button" data-f="all" data-i18n="exploreChipAll"></button>
+        <button class="chip" type="button" data-f="accounts" data-i18n="exploreChipAccounts"></button>
+        <button class="chip" type="button" data-f="posts" data-i18n="exploreChipPosts"></button>
+        <button class="chip" type="button" data-f="reels" data-i18n="exploreChipReels"></button>
+      </div>
+      <div class="explore-body" id="exploreBody">
+        <div id="exploreTags"></div>
+        <div id="searchAccts"></div>
+        <div class="grid" id="exploreGrid"></div>
+      </div>
     </section>
 
-    <!-- ===== reels ===== -->
+    <!-- REELS -->
     <section class="screen" id="scr-reels">
-      <div class="reelshead"><span>ريلز</span><button id="reelMute" aria-label="الصوت"></button></div>
-      <div id="reelswrap"></div>
+      <div class="reels-shell">
+        <div class="reels-top">
+          <span class="rt-title"><span data-ic="reels"></span><span data-i18n="reelsTitle"></span></span>
+          <button class="iconbtn" id="reelMute" type="button" aria-label=""></button>
+        </div>
+        <div id="reelswrap"></div>
+      </div>
     </section>
 
-    <!-- ===== profile ===== -->
+    <!-- COMMUNITIES -->
+    <section class="screen" id="scr-communities">
+      <div class="page-pad page-head">
+        <h1 class="page-title" data-i18n="commTitle"></h1>
+        <p class="page-sub" data-i18n="commSub"></p>
+      </div>
+      <div class="page-pad">
+        <div class="seg" id="commTabs" role="tablist">
+          <button class="on" type="button" data-ctab="tags" data-i18n="commTabTags"></button>
+          <button type="button" data-ctab="groups" data-i18n="commTabGroups"></button>
+        </div>
+      </div>
+      <div class="comm-body" id="commBody" style="margin-top:12px"></div>
+    </section>
+
+    <!-- PROFILE -->
     <section class="screen" id="scr-profile">
-      <div class="profhead">
-        <div class="uname"><span id="profUname">user123</span><span data-ic="chev"></span><span id="profLock" style="font-size:11px;color:#ffb01a"></span></div>
+      <header class="topbar">
+        <h1 style="font-size:19px;font-weight:900" data-i18n="navProfile"></h1>
         <div class="topacts">
-          <button class="iconbtn" data-go="create" aria-label="منشور جديد"></button>
-          <button class="iconbtn" id="profMenu" aria-label="القائمة"></button>
+          <button class="iconbtn" type="button" data-open="create" aria-label="" data-i18n-aria="navCreate"><span data-ic="plus"></span></button>
+          <button class="iconbtn" type="button" id="profMenu" aria-label="" data-i18n-aria="profileMenuTitle"><span data-ic="menu"></span></button>
+        </div>
+      </header>
+      <div class="profhead">
+        <div class="prof-top">
+          <div class="ring"><span class="in"><span class="av" id="profAv">و</span></span></div>
+          <div class="prof-stats">
+            <div class="stat"><b id="stPosts">0</b><span data-i18n="profilePosts"></span></div>
+            <div class="stat"><b id="stFollowers">0</b><span data-i18n="profileFollowers"></span></div>
+            <div class="stat"><b id="stFollowing">0</b><span data-i18n="profileFollowing"></span></div>
+          </div>
+        </div>
+        <div class="prof-bio">
+          <div class="nm"><span id="profName"></span><span class="vbadge hidden" id="profBadge" data-ic="verified"></span></div>
+          <div class="uname" id="profUname"></div>
+          <div class="txt" id="profBio"></div>
+          <span class="badges hidden" id="profPrivate"><span data-ic="lock"></span><span data-i18n="privateLabel"></span></span>
+        </div>
+        <div class="pactions">
+          <button class="btn primary" type="button" id="editProf" data-i18n="profileEdit"></button>
+          <button class="btn ghost" type="button" id="shareProf"><span data-ic="share"></span><span data-i18n="profileShare"></span></button>
         </div>
       </div>
-      <div class="profstats">
-        <div class="ring"><div class="in"><div class="av" id="profAv" style="background:var(--grad)">و</div></div></div>
-        <div class="stats">
-          <div><b id="stPosts">42</b><span>منشور</span></div>
-          <div><b id="stFollowers">1,284</b><span>متابِع</span></div>
-          <div><b id="stFollowing">186</b><span>يتابع</span></div>
-        </div>
-      </div>
-      <div class="bio"><b id="profName">أبو تيم</b> <span style="color:#ff7a18" title="حساب رسمي">✔</span><br><span id="profBio">منشئ تطبيق وصال · الحساب الرسمي ✔<br>حائل 📍 | أصوّر على طبيعتي، بدون فلاتر</span></div>
-      <div class="profbtns">
-        <button class="prim" id="editProf">تعديل الملف الشخصي</button>
-        <button id="shareProf">مشاركة الملف</button>
-      </div>
-      <div class="ptabs">
-        <button class="on" data-ptab="posts" aria-label="المنشورات"></button>
-        <button data-ptab="reels" aria-label="الريلز"></button>
-        <button data-ptab="saved" aria-label="المحفوظة"></button>
+      <div class="ptabs" role="tablist">
+        <button class="on" type="button" data-ptab="posts" role="tab"><span data-ic="grid"></span><span data-i18n="profileTabPosts"></span></button>
+        <button type="button" data-ptab="reels" role="tab"><span data-ic="reels"></span><span data-i18n="profileTabReels"></span></button>
+        <button type="button" data-ptab="saved" role="tab"><span data-ic="save"></span><span data-i18n="profileTabSaved"></span></button>
       </div>
       <div class="grid" id="profGrid"></div>
-      <div class="empty" id="profEmpty" style="display:none"><b>ما حفظت شي بعد</b>اضغط علامة الحفظ على أي منشور وبيظهر هنا.</div>
+      <div class="empty prof-empty hidden" id="profEmpty"></div>
     </section>
   </main>
+
+  <aside id="rail" aria-hidden="true">
+    <div class="rail-card" id="railProfile"></div>
+    <div class="rail-card" id="railSuggested"></div>
+    <div class="rail-card" id="railTags"></div>
+    <div class="rail-foot">SOCIA · <span data-i18n="brandTag"></span></div>
+  </aside>
+
+  <nav id="bottomnav" aria-label="SOCIA">
+    <div class="bn-inner">
+      <button class="bn-item on" type="button" data-go="home" aria-label="" data-i18n-aria="navHome"><span data-ic="home"></span><span class="bn-label" data-i18n="navHome"></span></button>
+      <button class="bn-item" type="button" data-go="explore" aria-label="" data-i18n-aria="navExplore"><span data-ic="search"></span><span class="bn-label" data-i18n="navExplore"></span></button>
+      <button class="bn-item bn-create" type="button" data-open="create" aria-label="" data-i18n-aria="navCreate"><span class="bn-plus" data-ic="plus"></span><span class="bn-label" data-i18n="navCreate"></span></button>
+      <button class="bn-item" type="button" data-go="reels" aria-label="" data-i18n-aria="navReels"><span data-ic="reels"></span><span class="bn-label" data-i18n="navReels"></span></button>
+      <button class="bn-item" type="button" data-go="profile" aria-label="" data-i18n-aria="navProfile"><span data-ic="user"></span><span class="bn-label" data-i18n="navProfile"></span></button>
+    </div>
+  </nav>
 </div>
 
-<!-- bottom nav -->
-<nav id="bottomnav"><div class="row">
-  <button data-go="home" class="on" aria-label="الرئيسية"></button>
-  <button data-go="explore" aria-label="البحث والاستكشاف"></button>
-  <button data-go="create" aria-label="إنشاء"></button>
-  <button data-go="reels" aria-label="ريلز"></button>
-  <button data-go="profile" aria-label="ملفي"><span class="av navav" style="background:var(--grad)">و</span></button>
-</div></nav>
-
-<!-- notifications -->
-<div class="overlay" id="ov-notifs"><div class="ovinner">
-  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button><h2>الإشعارات</h2></div>
-  <div class="ovbody" id="notifList"></div>
-</div></div>
-
-<!-- messages -->
-<div class="overlay" id="ov-msgs"><div class="ovinner">
-  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button><h2 id="msgsTitle">user123</h2>
-  <button class="iconbtn" id="newMsg" aria-label="رسالة جديدة"></button></div>
-  <div class="searchbar" style="margin-top:4px"><span data-ic="search"></span><input id="msgSearch" placeholder="ابحث في الرسائل"></div>
-  <div class="ovbody" id="msgList"></div>
-</div></div>
-
-<!-- chat -->
-<div class="overlay" id="ov-chat" style="z-index:65"><div class="ovinner">
-  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button>
-    <span class="av" id="chatAv" style="width:38px;height:38px;font-size:15px"></span>
-    <h2 id="chatName" style="font-size:16px"></h2><button id="callBtn" style="margin-inline-start:auto;background:none;border:0;color:#fff;font-size:22px" aria-label="مكالمة فيديو">📹</button></div>
-  <div class="chatlog" id="chatLog"></div>
-  <div class="chatbar"><input id="chatIn" placeholder="اكتب رسالة…"><button class="send" id="chatSend">إرسال</button></div>
-</div></div>
-
-<!-- create -->
-<div class="overlay" id="ov-create"><div class="ovinner">
-  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button><h2>منشور جديد</h2></div>
-  <div class="ovbody">
-    <button class="drop" id="dropBtn"><b>اختر صورة أو فيديو من جهازك</b>بيظهر في الرئيسية وملفك على طول</button>
-    <input type="file" id="fileIn" accept="image/*,video/*" hidden>
-    <div id="createPreview"></div>
-    <div class="field"><label for="capIn">التعليق</label>
-      <textarea id="capIn" rows="3" placeholder="اكتب تعليقك… #وصال"></textarea></div>
-    <button class="bigbtn" id="publishBtn" disabled>نشر</button>
-    <div style="display:flex;gap:8px;margin-top:10px">
-      <button class="bigbtn" id="kindPost" style="flex:1">منشور</button>
-      <button class="bigbtn" id="kindStory" style="flex:1;opacity:.55">قصة</button></div>
-    <p class="hint">منشورك يوصل لكل مستخدمين وصال.</p>
-  </div>
-</div></div>
-
-<!-- edit profile -->
-<div class="overlay" id="ov-edit"><div class="ovinner">
-  <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button><h2>تعديل الملف الشخصي</h2></div>
-  <div class="ovbody" style="padding-top:18px">
-    <div class="field"><label for="edName">الاسم</label><input id="edName"></div>
-    <div class="field"><label for="edBio">النبذة</label><textarea id="edBio" rows="3"></textarea></div>
-    <div class="field"><label>الخصوصية</label>
-      <label style="display:flex;align-items:center;gap:8px;padding:10px 0;color:var(--txt);font-size:14px">
-        <input type="checkbox" id="edPrivate" style="width:18px;height:18px;accent-color:#ff7a18"> حساب خاص
-      </label>
-      <p class="hint" style="margin:4px 0 0">عند التفعيل لا يشوف منشوراتك وقصصك إلا متابعينك المقبولين، وأي طلب متابعة جديد يحتاج موافقتك.</p>
-    </div>
-    <button class="bigbtn" id="saveProf">حفظ</button>
-    <div class="field" style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
-      <label for="edCurPass">تغيير كلمة المرور</label>
-      <input id="edCurPass" type="password" autocomplete="current-password" placeholder="كلمة المرور الحالية" style="margin-bottom:8px">
-      <input id="edNewPass" type="password" autocomplete="new-password" placeholder="كلمة المرور الجديدة (6 أحرف على الأقل)">
-      <p class="hint" style="margin:6px 0 8px">تغيير كلمة المرور يُخرج كل الجلسات الأخرى من حسابك.</p>
-      <button class="bigbtn" id="changePassBtn" style="background:#331622">تغيير كلمة المرور</button>
+<!-- ============ OVERLAYS ============ -->
+<!-- Settings -->
+<div class="overlay" id="ov-settings" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="setTitle" data-i18n="settingsTitle"></h2></div>
+    <div class="ovbody">
+      <div class="set-group">
+        <div class="set-title"><span data-ic="user"></span><span data-i18n="setAccount"></span></div>
+        <div class="set-row"><div class="meta"><b data-i18n="setUsername"></b><span id="setUsername"></span></div></div>
+        <button class="set-row set-edit" type="button" id="setEditProfile"><div class="meta"><b data-i18n="setEditProfile"></b></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setChangePhoto"><div class="meta"><b data-i18n="setChangePhoto"></b></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setPassword"><div class="meta"><b data-i18n="setPassword"></b><span data-i18n="setPasswordDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+      </div>
+      <div class="set-group">
+        <div class="set-title"><span data-ic="lock"></span><span data-i18n="setPrivacy"></span></div>
+        <div class="set-row">
+          <div class="meta"><b data-i18n="setPrivateLabel"></b><span data-i18n="setPrivateDesc"></span></div>
+          <button class="switch" type="button" id="swPrivate" role="switch" aria-checked="false" aria-label="" data-i18n-aria="setPrivateLabel"></button>
+        </div>
+        <button class="set-row set-edit" type="button" id="setBlocked"><div class="meta"><b data-i18n="setBlocked"></b><span data-i18n="setBlockedDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+      </div>
+      <div class="set-group">
+        <div class="set-title"><span data-ic="globe"></span><span data-i18n="setAppearance"></span></div>
+        <div class="set-row">
+          <div class="meta"><b data-i18n="setLanguage"></b><span data-i18n="setDarkAlways"></span></div>
+          <div class="set-lang">
+            <button type="button" id="langAr">العربية</button>
+            <button type="button" id="langEn">English</button>
+          </div>
+        </div>
+      </div>
+      <div class="set-group">
+        <div class="set-title"><span data-ic="shield"></span><span data-i18n="legalTitle"></span></div>
+        <a class="set-row set-edit" href="/privacy.html" target="_blank" rel="noopener"><div class="meta"><b data-i18n="legalPrivacy"></b><span data-i18n="legalPrivacyDesc"></span></div><span class="chev" data-ic="chev"></span></a>
+        <a class="set-row set-edit" href="/terms.html" target="_blank" rel="noopener"><div class="meta"><b data-i18n="legalTerms"></b><span data-i18n="legalTermsDesc"></span></div><span class="chev" data-ic="chev"></span></a>
+      </div>
+      <div class="set-group">
+        <div class="set-title"><span data-ic="sparkle"></span><span data-i18n="setMoreTitle"></span></div>
+        <button class="set-row set-edit" type="button" id="setInstall"><div class="meta"><b data-i18n="installCta"></b><span data-i18n="setInstallDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setComing"><div class="meta"><b data-i18n="setComing"></b><span data-i18n="setComingDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setReview"><div class="meta"><b data-i18n="setReview"></b><span data-i18n="setReviewDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+      </div>
+      <div class="set-group">
+        <div class="set-title"><span data-ic="shield"></span><span data-i18n="setSecurity"></span></div>
+        <div class="set-row"><div class="meta"><span data-i18n="setSecurityNote"></span></div></div>
+        <button class="set-row set-edit" type="button" id="setLogout"><div class="meta"><b style="color:#FDA4AF" data-i18n="setLogout"></b></div><span class="chev" data-ic="logout"></span></button>
+        <button class="set-row set-edit" type="button" id="setDelete"><div class="meta"><b style="color:#FDA4AF" data-i18n="setDelete"></b><span data-i18n="setDeleteDesc"></span></div><span class="chev" data-ic="trash"></span></button>
+      </div>
+      <div class="set-about">
+        <span class="brand"><span class="brand-mark" style="width:32px;height:32px"><img src="/logo.svg" alt=""></span><span class="brand-word sm">SOCIA</span></span>
+        <div data-i18n="setAboutText"></div>
+        <div data-i18n="setVersion"></div>
+      </div>
     </div>
   </div>
-</div></div>
+</div>
 
-<!-- comments sheet -->
-<div class="sheetwrap" id="commentsSheet"><div class="sheet">
-  <div class="grab"></div><h3>التعليقات</h3>
-  <div class="ovbody" id="cmtList" style="flex:1"></div>
-  <div class="addcmt"><span class="av" style="background:var(--grad)">و</span>
-    <input id="cmtIn" placeholder="أضف تعليقًا…"><button class="send" id="cmtSend">نشر</button></div>
-</div></div>
+<!-- Edit profile -->
+<div class="overlay" id="ov-edit" role="dialog" aria-modal="true" aria-labelledby="editTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="editTitle" data-i18n="editTitle"></h2></div>
+    <div class="ovbody">
+      <div class="edit-av">
+        <div class="ring"><span class="in"><span class="av" id="edAv">و</span></span></div>
+        <div class="meta">
+          <b data-i18n="editAvatar"></b>
+          <span data-i18n="editAvatarHint"></span>
+          <button class="btn ghost sm" type="button" id="edPhoto" data-i18n="editAvatarBtn"></button>
+        </div>
+      </div>
+      <div class="form-stack">
+        <div class="field"><label for="edName" data-i18n="editName"></label><input id="edName" maxlength="60" autocomplete="name"></div>
+        <div class="field"><label for="edBio" data-i18n="editBio"></label><textarea id="edBio" rows="3" maxlength="300" data-i18n-ph="editBioPh"></textarea></div>
+        <button class="btn primary lg block" type="button" id="saveProf" data-i18n="editSave"></button>
+      </div>
+    </div>
+  </div>
+</div>
 
-<!-- story viewer -->
-<div class="overlay" id="storyView"><div class="ovinner">
-  <video id="storyMedia" playsinline muted loop></video><img id="storyImg" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none">
-  <div class="sprog" id="sProg"></div>
-  <div class="shead"><span class="av" id="sAv"></span><b id="sName"></b><span id="sTime"></span>
-    <button class="x" id="sClose" aria-label="إغلاق">✕</button></div>
-  <button class="stap" id="sPrev" style="inset-inline-start:0" aria-label="السابق"></button>
-  <button class="stap" id="sNext" style="inset-inline-end:0" aria-label="التالي"></button>
-  <div class="sreply"><input id="sReplyIn" placeholder="رد على القصة…">
-    <button id="sLike" aria-label="إعجاب"></button><button id="sSend" aria-label="إرسال"></button></div>
-</div></div>
+<!-- Create -->
+<div class="overlay" id="ov-create" role="dialog" aria-modal="true" aria-labelledby="createTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="createTitle" data-i18n="createTitle"></h2></div>
+    <div class="ovbody">
+      <div class="create-kind" role="tablist">
+        <button class="kind-opt on" type="button" id="kindPost"><span data-ic="grid"></span><span data-i18n="createPost"></span></button>
+        <button class="kind-opt" type="button" id="kindStory"><span data-ic="story"></span><span data-i18n="createStory"></span></button>
+      </div>
+      <button class="drop" type="button" id="dropBtn">
+        <span class="drop-ic" data-ic="upload"></span>
+        <b data-i18n="createDropTitle"></b>
+        <span data-i18n="createDropSub"></span>
+      </button>
+      <input type="file" id="fileIn" accept="image/*,video/*" hidden>
+      <div id="createPreview"></div>
+      <div class="create-tools hidden" id="createTools">
+        <button class="btn ghost sm" type="button" id="changeFile" data-i18n="createChangeFile"></button>
+        <button class="btn danger sm" type="button" id="removeFile" data-i18n="createRemoveFile"></button>
+      </div>
+      <div class="field" style="margin-top:14px">
+        <label for="capIn" data-i18n="createCaption"></label>
+        <textarea id="capIn" rows="3" maxlength="2000" data-i18n-ph="createCaptionPh"></textarea>
+      </div>
+      <div class="create-note"><span data-ic="shield"></span><span id="createNote" data-i18n="createPostNote"></span></div>
+      <button class="btn primary lg block" type="button" id="publishBtn"><span class="lbl" data-i18n="createPublish"></span></button>
+    </div>
+  </div>
+</div>
 
-<div id="toast"></div>
+<!-- Notifications -->
+<div class="overlay" id="ov-notifs" role="dialog" aria-modal="true" aria-labelledby="notifsTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="notifsTitle" data-i18n="notifsTitle"></h2></div>
+    <div class="ovbody">
+      <div class="notif-filters chips" id="notifFilters">
+        <button class="chip on" type="button" data-nf="all" data-i18n="notifsAll"></button>
+        <button class="chip" type="button" data-nf="like" data-i18n="notifsLikes"></button>
+        <button class="chip" type="button" data-nf="comment" data-i18n="notifsComments"></button>
+        <button class="chip" type="button" data-nf="follow" data-i18n="notifsFollows"></button>
+        <button class="chip" type="button" data-nf="message" data-i18n="notifsMsgs"></button>
+      </div>
+      <div id="notifList"></div>
+    </div>
+  </div>
+</div>
 
-<script>
-/* ================= icons ================= */
-var IC={
-home:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"/></svg>',
-search:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>',
-plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/></svg>',
-reels:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M3 8.5h18M8 3l3 5.5M14.5 3l3 5.5"/><path d="m10.5 12 5 3-5 3z" fill="currentColor" stroke="none"/></svg>',
-heart:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.7C6 16.6 3 13.2 3 9.6 3 6.9 5 5 7.4 5c1.8 0 3.4 1 4.6 2.6C13.2 6 14.8 5 16.6 5 19 5 21 6.9 21 9.6c0 3.6-3 7-9 11.1z"/></svg>',
-msg:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/><path d="m8 13.5 2.6-3.4 2 2 3.4-3.6" stroke-linecap="round"/></svg>',
-comment:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/></svg>',
-share:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 3 10.5 13.5M21 3l-6.8 18-3.7-7.5L3 9.8z"/></svg>',
-save:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>',
-dots:'<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
-back:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg>',
-chev:'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>',
-menu:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
-grid:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>',
-edit:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M17 3.5 20.5 7 9 18.5H5.5V15z"/></svg>',
-vol:'<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="#fff"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" stroke-linecap="round"/></svg>',
-mute:'<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z" fill="#fff"/><path d="m16 9 5 6M21 9l-5 6" stroke-linecap="round"/></svg>',
-music:'<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M9 18V6l10-2v11.5"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>'
-};
-function $(s,r){return (r||document).querySelector(s)}
-function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
-function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
-var toastT;
-function api(path,method,body){var tok=localStorage.getItem('wisal_token');
- return fetch(path,{method:method||'GET',headers:Object.assign({'Content-Type':'application/json'},
-  tok?{Authorization:'Bearer '+tok}:{}),body:body?JSON.stringify(body):undefined});}
-function serverPostId(id){var m;
- if(m=/^r(\d+)$/.exec(id))return 'v'+(+m[1]+1);
- return id;}
-var USER_IDS={};
-fetch('/api/search?q=').then(function(r){return r.json()}).then(function(us){
- us.forEach(function(u){USER_IDS[u.username]=u.id})}).catch(function(){});
-function applyProfile(u){
-  $('#profName').textContent=ME.name||u;
-  $('#profUname').textContent=u+(ME.founder?' ✔':'');
-  $('#msgsTitle').textContent=u;
-  loadProfile(u);
-}
-function loadProfile(u){
-  fetch('/api/users/'+encodeURIComponent(u)).then(function(r){return r.ok?r.json():null}).then(function(p){
-    if(!p)return;
-    ME.u=p.username;ME.name=p.display_name||p.username;ME.founder=!!p.is_founder;ME.is_private=!!p.is_private;
-    var _lk=$('#profLock');if(_lk)_lk.textContent=ME.is_private?'🔒 حساب خاص':'';
-    $('#profName').textContent=p.display_name||p.username;
-    $('#profBio').textContent=p.bio||(p.username==='wasal01'?'منشئ تطبيق وصال':'حساب جديد في وصال ✨');
-    $('#profUname').textContent=p.username+(p.is_founder?' ✔':'');
-    $('#stPosts').textContent=p.posts;
-    $('#stFollowers').textContent=fmt(p.followers);
-    $('#stFollowing').textContent=fmt(p.following);
-    $('#msgsTitle').textContent=p.username;
-  }).catch(function(){});
-}
-function loadSaves(){
-  if(!localStorage.getItem('wisal_token'))return;
-  api('/api/me/saves').then(function(r){return r.ok?r.json():[]}).then(function(ids){
-    state.saved={};(Array.isArray(ids)?ids:[]).forEach(function(id){state.saved[id]=true});
-    if(state.cur==='profile')renderProfGrid();
-  }).catch(function(){});
-}
-function shareWisal(t,media){
- var sheet=document.createElement('div');
- sheet.style.cssText='position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.6);display:flex;align-items:flex-end';
- sheet.innerHTML='<div style="background:#1c0f16;width:100%;max-height:70%;overflow:auto;border-radius:20px 20px 0 0;padding:18px">'
- +'<b style="color:#fff">أرسل لأصحابك في وصال</b><div id="shList" style="margin-top:12px;color:#fff">جاري التحميل...</div>'
- +'<button id="shOut" style="width:100%;margin-top:14px;padding:13px;border:0;border-radius:14px;background:linear-gradient(90deg,#ff7a18,#e91e63);color:#fff;font-weight:700">مشاركة خارج التطبيق</button>'
- +'<button id="shClose" style="width:100%;margin-top:8px;padding:12px;border:0;border-radius:14px;background:#331622;color:#fff">إلغاء</button></div>';
- document.body.appendChild(sheet);
- sheet.querySelector('#shClose').onclick=function(){sheet.remove()};
- sheet.onclick=function(e){if(e.target===sheet)sheet.remove()};
- sheet.querySelector('#shOut').onclick=function(){var url=location.href;
-  if(navigator.share)navigator.share({title:'وصال',text:t||'تعال شوف وصال',url:url}).catch(function(){});
-  else if(navigator.clipboard)navigator.clipboard.writeText(url).then(function(){toast('اننسخ الرابط ✔')});};
- fetch('/api/search?q=').then(function(r){return r.json()}).then(function(users){
-  var list=sheet.querySelector('#shList');
-  users=users.filter(function(u){return u.username!==ME.u});
-  list.innerHTML=users.length?'':'ما في مستخدمين بعد';
-  users.forEach(function(u){
-   var b=document.createElement('button');
-   b.textContent='إرسال إلى '+u.username;
-   b.style.cssText='display:block;width:100%;text-align:right;margin:6px 0;padding:13px;border:0;border-radius:14px;background:#331622;color:#fff';
-   b.onclick=function(){
-    var fd=new FormData();fd.append('to_id',u.id);
-    fd.append('body','شوف هذا الريلز في وصال 🎬 '+(media?location.origin+media:location.href));
-    fetch('/api/messages',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd})
-    .then(function(r){if(!r.ok)throw 0;toast('انرسل إلى '+u.username+' ✔');sheet.remove()})
-    .catch(function(){toast('ما انرسل، سجل دخولك أول')});};
-   list.appendChild(b);});
- }).catch(function(){sheet.querySelector('#shList').textContent='ما قدرنا نجيب المستخدمين'});}
-function toast(m){var t=$('#toast');t.textContent=m;t.classList.add('go');clearTimeout(toastT);toastT=setTimeout(function(){t.classList.remove('go')},2200)}
+<!-- Messages -->
+<div class="overlay" id="ov-msgs" role="dialog" aria-modal="true" aria-labelledby="msgsTitle">
+  <div class="ovinner">
+    <div class="ovhead">
+      <button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button>
+      <h2 id="msgsTitle" data-i18n="msgsTitle"></h2>
+      <button class="iconbtn" type="button" id="newMsg" aria-label="" data-i18n-aria="msgsNew" data-ic="edit"></button>
+    </div>
+    <div class="ovbody" style="padding-top:12px">
+      <div class="searchbar" style="margin:0 0 8px">
+        <span class="ic" data-ic="search"></span>
+        <input id="msgSearch" type="search" autocomplete="off" data-i18n-ph="msgsSearchPh" aria-label="">
+      </div>
+      <div id="msgList"></div>
+    </div>
+  </div>
+</div>
 
-/* ================= data ================= */
-var ME={u:'',name:'مستخدم',c:'var(--grad)',l:'و',is_private:false};
-var USERS=[ME];
-var AVCOLORS=['linear-gradient(135deg,#7a1030,#ff7a1a)','linear-gradient(135deg,#5a3418,#c98a3d)','linear-gradient(135deg,#123a5a,#2e8fc2)','linear-gradient(135deg,#4a1060,#b04ad0)','linear-gradient(135deg,#8e5a12,#ffb01a)'];
-function colorFor(u){var s=String(u||''),h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;return AVCOLORS[h%AVCOLORS.length]}
-function fmt(n){return n>=1000?(n/1000).toFixed(1).replace('.0','')+' ألف':String(n)}
-var state={liked:{},saved:{},following:{},followRequested:{},comments:{},myPosts:[],muted:true,cur:'home',myId:null};
-function userOf(u){for(var i=0;i<USERS.length;i++)if(USERS[i].u===u)return USERS[i];return {u:u,name:u,c:colorFor(u),l:(u||'و')[0]}}
-function avHTML(u,cls){var x=userOf(u);return '<span class="av '+(cls||'')+'" style="background:'+x.c+'">'+x.l+'</span>'}
-function tagsHTML(c){return esc(c).replace(/#(\S+)/g,'<span class="tags">#$1</span>')}
+<!-- New message -->
+<div class="overlay stacked" id="ov-newmsg" role="dialog" aria-modal="true" aria-labelledby="newMsgTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="newMsgTitle" data-i18n="msgsNewTitle"></h2></div>
+    <div class="ovbody" style="padding-top:12px">
+      <div class="searchbar" style="margin:0 0 8px">
+        <span class="ic" data-ic="search"></span>
+        <input id="userSearch" type="search" autocomplete="off" data-i18n-ph="msgsNewSearchPh" aria-label="">
+      </div>
+      <div id="userList"></div>
+    </div>
+  </div>
+</div>
 
-/* lazy video loading */
-var lazyIO=new IntersectionObserver(function(es){es.forEach(function(e){
-  var v=e.target;
-  if(e.isIntersecting&&v.dataset.src&&v.dataset.src!=='null'&&!v.src){v.src=v.dataset.src;v.load()}
-})},{rootMargin:'600px'});
-function posterOf(src){return ''}
-function lazyVid(src,attrs){if(!src)return '';var p=posterOf(src);return '<video data-src="'+esc(src)+'" '+(p?'poster="'+p+'" ':'')+'preload="metadata" playsinline '+(attrs||'')+'></video>'}
-function watchLazy(root){$$('video[data-src]',root).forEach(function(v){lazyIO.observe(v)})}
+<!-- Chat -->
+<div class="overlay stacked" id="ov-chat" role="dialog" aria-modal="true" aria-labelledby="chatName">
+  <div class="ovinner">
+    <div class="ovhead">
+      <button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button>
+      <div class="chat-head">
+        <span class="av" id="chatAv">و</span>
+        <span class="meta"><b id="chatName"></b><span id="chatSub"></span></span>
+      </div>
+    </div>
+    <div class="chatlog" id="chatLog"></div>
+    <div class="chatbar">
+      <button class="call" type="button" id="callBtn" aria-label="" data-i18n-aria="chatCallAria" data-ic="video"></button>
+      <input id="chatIn" type="text" autocomplete="off" maxlength="2000" data-i18n-ph="chatPh" aria-label="">
+      <button class="send" type="button" id="chatSend" aria-label="" data-i18n-aria="chatSendAria" data-ic="send"></button>
+    </div>
+  </div>
+</div>
 
-/* ================= stories ================= */
-var REAL_STORIES=[],storySeen={};
-function timeAgo(d){var m=Math.max(0,Math.floor((Date.now()-new Date(d))/60000));
- if(m<1)return 'الآن';if(m<60)return 'قبل '+m+' دقيقة';
- var h=Math.floor(m/60);return 'قبل '+h+(h===1?' ساعة':' ساعات')}
-function isVid(st){return st.content_type?st.content_type.indexOf('video')===0:/\.(mp4|mov|webm)$/i.test(st.media_path)}
-function renderStories(){
-  var h='<button class="story" id="myStory"><span class="ring"><span class="in"><span style="display:flex;align-items:center;justify-content:center;height:100%;font-size:28px;color:#fff">+</span></span></span><span>قصتك</span></button>';
-  REAL_STORIES.forEach(function(st,k){
-    h+='<button class="story" data-story="'+k+'"><span class="ring'+(st.viewed_by_me?' seen':'')+'"><span class="in">'
-      +(isVid(st)?lazyVid(st.media_path,'muted')
-        :'<img src="'+st.media_path+'" style="width:100%;height:100%;object-fit:cover">')
-      +'</span></span><span>'+esc(st.username)+'</span></button>';
-  });
-  $('#stories').innerHTML=h;watchLazy($('#stories'));
-  $('#myStory').onclick=function(){pubKind='story';openOv('ov-create');
-    $('#kindStory').style.opacity=1;$('#kindPost').style.opacity=.55;};
-  $$('#stories [data-story]').forEach(function(b){b.onclick=function(){openStory(+b.dataset.story)}});
-}
-function loadStories(){api('/api/stories').then(function(r){return r.json()})
- .then(function(rows){REAL_STORIES=(Array.isArray(rows)?rows:[]).filter(function(x){return Date.now()-new Date(x.created_at)<86400000})
- .sort(function(a,b){if(!!a.viewed_by_me!==!!b.viewed_by_me)return a.viewed_by_me?1:-1;
-  return new Date(b.created_at)-new Date(a.created_at)});renderStories()})
- .catch(function(){renderStories()});}
-var sPos=0,sTimer=null;
-function openStory(pos){sPos=pos;$('#storyView').classList.add('on');showStory();}
-function showStory(){
-  var st=REAL_STORIES[sPos];if(!st){$('#storyView').classList.remove('on');return}
-  api('/api/stories/'+st.id+'/view','POST').then(function(r){if(r.ok)st.viewed_by_me=true}).catch(function(){});
-  var v=$('#storyMedia');
-  var im=$('#storyImg');
-  if(isVid(st)){im.style.display='none';v.style.display='';v.src=st.media_path;v.currentTime=0;v.play().catch(function(){})}
-  else{v.pause();v.style.display='none';im.src=st.media_path;im.style.display='block'}
-  var av=$('#sAv');av.textContent=(st.username||'و')[0];
-  $('#sName').textContent=st.username;$('#sTime').textContent=timeAgo(st.created_at);
-  $('#sReplyIn').placeholder='رد على '+st.username+'…';
-  $('#sProg').innerHTML=REAL_STORIES.map(function(_,k){return '<i><b style="width:'+(k<sPos?100:0)+'%"></b></i>'}).join('');
-  var bar=$$('#sProg b')[sPos];var t0=Date.now();
-  clearInterval(sTimer);
-  sTimer=setInterval(function(){var p=(Date.now()-t0)/6000*100;if(bar)bar.style.width=Math.min(p,100)+'%';
-    if(p>=100)nextStory(1)},60);
-}
-function nextStory(d){
-  var n=sPos+d;
-  if(n<0){showStory();return}
-  if(n>=REAL_STORIES.length){closeStory();return}
-  sPos=n;showStory();
-}
-function closeStory(){clearInterval(sTimer);var v=$('#storyMedia');v.pause();v.removeAttribute('src');v.load();
-  $('#storyView').classList.remove('on');renderStories()}
-$('#sClose').onclick=closeStory;
-$('#sNext').onclick=function(){nextStory(1)};
-$('#sPrev').onclick=function(){nextStory(-1)};
-$('#sLike').style.display='none'; /* story likes are not stored yet */
-$('#sSend').innerHTML=IC.share;
-function sendStoryReply(){var i=$('#sReplyIn'),t=i.value.trim();if(!t)return;
- var st=REAL_STORIES[sPos];
- if(st&&USER_IDS[st.username]){var fd=new FormData();fd.append('to_id',USER_IDS[st.username]);
-  fd.append('body','رد على ستوريك: '+t);
-  fetch('/api/messages',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd}).catch(function(){});}
- i.value='';toast('انرسل ردك ✔');nextStory(1)}
-$('#sSend').onclick=sendStoryReply;
-$('#sReplyIn').addEventListener('keydown',function(e){if(e.key==='Enter')sendStoryReply()});
-$('#sReplyIn').addEventListener('focus',function(){clearInterval(sTimer)});
-$('#sReplyIn').addEventListener('blur',function(){if($('#storyView').classList.contains('on'))showStory()});
+<!-- Camera preview -->
+<div class="overlay" id="ov-cam" role="dialog" aria-modal="true" aria-labelledby="camTitle">
+  <div class="cam-wrap">
+    <video id="callVid" autoplay playsinline muted></video>
+    <b id="camTitle" data-i18n="chatCallTitle"></b>
+    <span class="cam-note" data-i18n="chatCallNote"></span>
+    <button class="btn danger lg" type="button" id="callEnd" data-i18n="chatCallClose"></button>
+  </div>
+</div>
 
-/* ================= feed ================= */
-function postHTML(p){
-  var u=userOf(p.u),id=p.id;
-  var media=p.img?'<img src="'+p.img+'" alt="" style="width:100%;height:100%;object-fit:cover">'
-    :lazyVid(p.src,'muted loop')+'<span class="mute">🔇</span>';
-  return '<article class="post" data-pid="'+id+'">'
-  +'<div class="phead"><span class="ring"><span class="in">'+avHTML(p.u)+'</span></span>'
-  +'<div><div class="puser">'+esc(p.u)+'</div>'+(p.loc?'<div class="ploc">'+esc(p.loc)+'</div>':'<div class="ploc"></div>')+'</div>'
-  +'<button class="dots" data-act="menu" aria-label="خيارات">'+IC.dots+'</button></div>'
-  +'<div class="pmedia" data-act="media">'+media+'<span class="burst">'+IC.heart+'</span></div>'
-  +'<div class="pacts">'
-  +'<button data-act="like" class="'+(state.liked[id]?'liked':'')+'" aria-label="إعجاب">'+IC.heart+'</button>'
-  +'<button data-act="comment" aria-label="تعليق">'+IC.comment+'</button>'
-  +'<button data-act="share" aria-label="مشاركة">'+IC.share+'</button>'
-  +'<button data-act="save" class="save '+(state.saved[id]?'saved':'')+'" aria-label="حفظ">'+IC.save+'</button></div>'
-  +'<div class="plikes">'+fmt(p.likes||0)+' إعجاب</div>'
-  +'<div class="pcap"><b>'+esc(p.u)+'</b> '+tagsHTML(p.cap)+'</div>'
-  +'<button class="pcomments" data-act="comment">عرض كل التعليقات ('+cmtCount(id)+')</button>'
-  +'<div class="ptime">'+esc(p.time||'')+'</div></article>';
-}
-function cmtCount(id){var p=findPost(id);return p&&typeof p.comments==='number'?p.comments:((state.comments[id]||[]).length)}
-var REAL_POSTS=[],seenPostIds={};
-function loadRealPosts(){
- api('/api/posts?limit=100').then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(ps){
-  ps=Array.isArray(ps)?ps:[];
-  var fresh=ps.filter(function(p){return !/^(v|ph)\d+$/.test(p.id)});
-  var newOnes=fresh.filter(function(p){return !seenPostIds[p.id]});
-  fresh.forEach(function(p){seenPostIds[p.id]=1;state.liked[p.id]=!!p.liked_by_me;state.saved[p.id]=!!p.saved_by_me});
-  REAL_POSTS=fresh.map(function(p,i){USER_IDS[p.username]=p.user_id;return{id:p.id,n:i,u:p.username||'وصال',name:p.display_name||p.username||'وصال',uid:p.user_id,kind:p.kind,
-   img:p.kind==='photo'?p.media_path:null,src:p.kind!=='photo'?p.media_path:null,
-   cap:p.caption||'',time:timeAgo(p.created_at),likes:p.likes||0,comments:p.comments||0}});
-  if(newOnes.length&&REAL_POSTS.length>newOnes.length)toast('في منشورات جديدة ✨');
-  renderFeed();
-  if(state.cur==='explore')renderExplore($('#searchIn').value);
-  if(reelBuilt&&state.cur==='reels'){buildReels();setActiveReel(activeReel<0?0:activeReel)}
-  if(state.cur==='profile')renderProfGrid();
- }).catch(function(){});}
-setInterval(loadRealPosts,30000);
-function renderFeed(){
-  var mineIds={};state.myPosts.forEach(function(p){mineIds[p.id]=1});
-  $('#feed').innerHTML=state.myPosts.map(postHTML).join('')+REAL_POSTS.filter(function(p){return !mineIds[p.id]}).map(postHTML).join('');
-  watchLazy($('#feed'));bindPosts($('#feed'));feedPlayIO();
-}
-function bindPosts(root){
-  $$('.post',root).forEach(function(el){
-    var id=el.dataset.pid,lastTap=0;
-    el.addEventListener('click',function(e){
-      var b=e.target.closest('[data-act]');if(!b)return;
-      var act=b.dataset.act;
-      if(act==='like')toggleLike(id,el);
-      else if(act==='save'){var nowSaved=!state.saved[id];state.saved[id]=nowSaved;b.classList.toggle('saved',nowSaved);
-        api('/api/posts/'+serverPostId(id)+'/save',nowSaved?'POST':'DELETE').then(function(r){if(!r.ok)throw 0}).catch(function(){state.saved[id]=!nowSaved;b.classList.toggle('saved',!nowSaved);toast('سجل دخولك أول')});
-        toast(nowSaved?'انحفظ في مجموعتك':'انشال من المحفوظة');if(state.cur==='profile')renderProfGrid()}
-      else if(act==='comment')openComments(id);
-      else if(act==='share')shareWisal();
-      else if(act==='menu')toast('خيارات المنشور');
-      else if(act==='media'){
-        var v=el.querySelector('video');if(!v)return;
-        var now=Date.now();
-        if(now-lastTap<320){if(!state.liked[id])toggleLike(id,el);
-          var burst=el.querySelector('.burst');burst.classList.remove('go');void burst.offsetWidth;burst.classList.add('go')}
-        else{v.muted=!v.muted;var m=el.querySelector('.mute');if(m)m.textContent=v.muted?'🔇':'🔊';
-          if(v.paused)v.play().catch(function(){})}
-        lastTap=now;
-      }
-    });
-  });
-}
-function toggleLike(id,el){
-  var now=!state.liked[id],p=findPost(id);state.liked[id]=now;
-  if(p)p.likes=Math.max(0,(p.likes||0)+(now?1:-1));
-  api('/api/posts/'+serverPostId(id)+'/like',now?'POST':'DELETE').then(function(r){if(!r.ok)throw 0}).catch(function(){
-    state.liked[id]=!now;if(p)p.likes=Math.max(0,(p.likes||0)+(now?-1:1));
-    toast('ما انسجل الإعجاب، سجل دخولك أول');
-    if(el){var b0=el.querySelector('[data-act="like"]');if(b0)b0.classList.toggle('liked',!now);var lk0=el.querySelector('.plikes');if(lk0&&p)lk0.textContent=fmt(p.likes)+' إعجاب'}
-  });
-  if(el){var b=el.querySelector('[data-act="like"]');if(b)b.classList.toggle('liked',now);
-    var lk=el.querySelector('.plikes');
-    if(lk&&p)lk.textContent=fmt(p.likes)+' إعجاب'}
-}
-function findPost(id){
-  var all=state.myPosts.concat(REAL_POSTS);
-  for(var i=0;i<all.length;i++)if(all[i].id===id)return all[i];
-  return null;
-}
-var feedIO=null;
-function feedPlayIO(){
-  if(feedIO)feedIO.disconnect();
-  feedIO=new IntersectionObserver(function(es){es.forEach(function(e){
-    var v=e.target.querySelector('video');if(!v)return;
-    if(e.isIntersecting&&state.cur==='home'){if(!v.src&&v.dataset.src&&v.dataset.src!=='null'){v.src=v.dataset.src}v.play().catch(function(){})}
-    else v.pause();
-  })},{threshold:.55});
-  $$('#feed .post').forEach(function(p){feedIO.observe(p)});
-}
+<!-- ============ SHEETS ============ -->
+<!-- Comments -->
+<div class="sheetwrap" id="commentsSheet" role="dialog" aria-modal="true" aria-labelledby="cmtTitle">
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <h3 id="cmtTitle"><span data-ic="comment"></span><span data-i18n="commentsTitle"></span></h3>
+      <button class="sheet-close" type="button" data-sheet-close aria-label="" data-i18n-aria="cancel" data-ic="x"></button>
+    </div>
+    <div class="sheet-body" id="cmtList"></div>
+    <div class="addcmt">
+      <span class="av" id="cmtAv">و</span>
+      <input id="cmtIn" type="text" maxlength="1000" autocomplete="off" data-i18n-ph="commentsPh" aria-label="">
+      <button class="send" type="button" id="cmtSend" data-i18n="commentsSend"></button>
+    </div>
+  </div>
+</div>
 
-/* ================= explore ================= */
-function feedCellHTML(p){
-  var media=(p.kind==='photo'||p.img)?'<img src="'+esc(p.img||'')+'" alt="" style="width:100%;height:100%;object-fit:cover" loading="lazy">':lazyVid(p.src,'muted');
-  return '<button class="cell" data-post="'+esc(p.id)+'" aria-label="منشور">'+media
-    +'<span class="views">'+IC.heart+' '+fmt(p.likes||0)+'</span></button>';
-}
-function openFeedPost(id){go('home');requestAnimationFrame(function(){
-  var el=document.querySelector('#feed .post[data-pid="'+String(id).replace(/"/g,'')+'"]');
-  if(el)el.scrollIntoView({block:'start'});});}
-function renderExplore(q){
-  q=(q||'').trim().toLowerCase();
-  var list=REAL_POSTS.filter(function(p){return !q||(p.cap||'').toLowerCase().indexOf(q)>-1||(p.u||'').toLowerCase().indexOf(q)>-1||('@'+(p.u||'')).indexOf(q)>-1});
-  $('#exploreGrid').innerHTML=list.map(feedCellHTML).join('')||'<div class="empty" style="grid-column:1/-1"><b>ما لقينا شي</b>جرّب كلمة ثانية أو انشر أول منشور.</div>';
-  watchLazy($('#exploreGrid'));
-  $$('#exploreGrid [data-post]').forEach(function(c){c.onclick=function(){openFeedPost(c.dataset.post)}});
-  var box=$('#searchAccts');
-  if(!q){box.innerHTML='';return}
-  box.innerHTML='<div class="sb" style="padding:8px 2px">جاري البحث عن حسابات...</div>';
-  var _stok=localStorage.getItem('wisal_token');
-  fetch('/api/search?q='+encodeURIComponent(q),_stok?{headers:{Authorization:'Bearer '+_stok}}:{}).then(function(r){return r.json()}).then(function(us){
-   us=Array.isArray(us)?us:[];
-   us.forEach(function(u){USER_IDS[u.username]=u.id;
-    if(u.username!==ME.u){state.following[u.username]=!!u.is_following;state.followRequested[u.username]=!!u.follow_requested}});
-   box.innerHTML=us.map(function(u){
-    var f=!!state.following[u.username],rq=!!state.followRequested[u.username];
-    return '<div class="acct">'+avHTML(u.username)+'<div><div class="nm">'+esc(u.username)+(u.is_private?' 🔒':'')+'</div><div class="sb">'+esc(u.display_name||'')+'</div></div>'
-     +(u.username===ME.u?'':'<button class="followbtn '+(f||rq?'ing':'')+'" data-follow="'+esc(u.username)+'">'+(f?'تتابعه':(rq?'تم الإرسال':'متابعة'))+'</button>')+'</div>'}).join('');
-   bindFollows(box);}).catch(function(){box.innerHTML=''});
-}
-function followLabel(u){return state.following[u]?'تتابعه':(state.followRequested[u]?'تم الإرسال':'متابعة')}
-function bindFollows(root){
-  $$('[data-follow]',root).forEach(function(b){b.onclick=function(){
-    var u=b.dataset.follow;
-    if(!localStorage.getItem('wisal_token')){toast('سجل دخولك أول');return}
-    if(!USER_IDS[u]){toast('ما قدرنا نحدد الحساب');return}
-    var wasFollowing=!!state.following[u],wasRequested=!!state.followRequested[u];
-    var next=!wasFollowing&&!wasRequested;
-    b.disabled=true;
-    api('/api/users/'+USER_IDS[u]+'/follow',next?'POST':'DELETE')
-    .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'error');return d})})
-    .then(function(d){
-      state.following[u]=!!d.following;state.followRequested[u]=!!d.requested;
-      b.classList.toggle('ing',!!(d.following||d.requested));
-      b.textContent=followLabel(u);
-      if(d.requested)toast('انرسل طلب المتابعة لـ '+u+' وينتظر الموافقة');
-      else if(d.following)toast('صرت تتابع '+u);
-      else toast(wasRequested?'ألغيت طلب المتابعة':'ألغيت متابعة '+u);
-    }).catch(function(e){
-      state.following[u]=wasFollowing;state.followRequested[u]=wasRequested;
-      b.classList.toggle('ing',!!(wasFollowing||wasRequested));
-      b.textContent=followLabel(u);
-      toast(e.message==='unauthorized'?'سجل دخولك أول':'ما انسجلت المتابعة');
-    }).finally(function(){b.disabled=false});
-  }});
-}
-$('#searchIn').addEventListener('input',function(){renderExplore(this.value)});
+<!-- Post menu -->
+<div class="sheetwrap" id="postMenu" role="dialog" aria-modal="true" aria-label="">
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="menu-sheet" id="postMenuBody"></div>
+  </div>
+</div>
 
-/* ================= reels ================= */
-var reelBuilt=false,activeReel=-1,reelScrollBound=false;
-function buildReels(){
-  reelBuilt=true;
-  var wrap=$('#reelswrap');
-  var list=REAL_POSTS.filter(function(p){return p.kind!=='photo'});
-  if(!list.length){
-    wrap.innerHTML='<div class="empty" style="color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;text-align:center"><b>ما فيه ريلز بعد</b>انشر أول ريلز من زر +</div>';
-    return;
-  }
-  wrap.innerHTML=list.map(function(p,i){
-    var u=userOf(p.u),id=p.id;
-    return '<div class="reel" data-i="'+i+'">'
-    +'<video data-src="'+esc(p.src)+'" loop playsinline preload="none"></video>'
-    +'<div class="shade"></div><span class="burst">'+IC.heart+'</span>'
-    +'<div class="rrail">'
-    +'<button data-ract="like" class="'+(state.liked[id]?'liked':'')+'">'+IC.heart+'<span>'+fmt(p.likes||0)+'</span></button>'
-    +'<button data-ract="comment">'+IC.comment+'<span>'+cmtCount(id)+'</span></button>'
-    +'<button data-ract="share">'+IC.share+'<span>مشاركة</span></button>'
-    +'<button data-ract="save" class="'+(state.saved[id]?'saved':'')+'">'+IC.save+'<span>حفظ</span></button>'
-    +'</div>'
-    +'<div class="rmeta"><div class="ruser">'+avHTML(p.u)+'<span>'+esc(p.u)+'</span>'
-    +(p.u===ME.u?'':'<button class="followbtn '+(state.following[p.u]||state.followRequested[p.u]?'ing':'')+'" data-follow="'+esc(p.u)+'">'+followLabel(p.u)+'</button>')
-    +'</div><div class="rcap">'+tagsHTML(p.cap)+'</div>'
-    +'<div class="rmusic">'+IC.music+'<span>صوت أصلي · '+esc(p.u)+'</span></div></div></div>';
-  }).join('');
-  bindFollows(wrap);
-  $$('.reel',wrap).forEach(function(el){
-    var i=+el.dataset.i,id=list[i].id,p=findPost(id),lastTap=0;
-    el.addEventListener('click',function(e){
-      var b=e.target.closest('[data-ract]');
-      if(b){var act=b.dataset.ract;
-        if(act==='like'){
-          var now=!state.liked[id];state.liked[id]=now;
-          if(p)p.likes=Math.max(0,(p.likes||0)+(now?1:-1));
-          b.classList.toggle('liked',now);var sp=b.querySelector('span');if(sp&&p)sp.textContent=fmt(p.likes||0);
-          api('/api/posts/'+id+'/like',now?'POST':'DELETE').then(function(r){if(!r.ok)throw 0;renderFeed()}).catch(function(){
-            state.liked[id]=!now;if(p)p.likes=Math.max(0,(p.likes||0)+(now?-1:1));
-            b.classList.toggle('liked',!now);if(sp&&p)sp.textContent=fmt(p.likes||0);
-            toast('ما انسجل الإعجاب، سجل دخولك أول');});
-        }
-        else if(act==='comment')openComments(id);
-        else if(act==='share')shareWisal(null,p?p.src:'');
-        else if(act==='save'){
-          var nowSaved=!state.saved[id];state.saved[id]=nowSaved;b.classList.toggle('saved',nowSaved);
-          api('/api/posts/'+id+'/save',nowSaved?'POST':'DELETE').then(function(r){if(!r.ok)throw 0;toast(nowSaved?'انحفظ الريلز':'انشال من المحفوظة')}).catch(function(){
-            state.saved[id]=!nowSaved;b.classList.toggle('saved',!nowSaved);toast('سجل دخولك أول');});
-        }
-        return;
-      }
-      if(e.target.closest('[data-follow]'))return;
-      var now=Date.now(),v=el.querySelector('video');
-      if(now-lastTap<320){
-        var lb=el.querySelector('[data-ract="like"]');
-        if(lb&&!state.liked[id])lb.click();
-        var burst=el.querySelector('.burst');burst.classList.remove('go');void burst.offsetWidth;burst.classList.add('go');
-      }
-      else if(v){if(v.paused)v.play().catch(function(){});else v.pause()}
-      lastTap=now;
-    });
-  });
-  if(!reelScrollBound){
-    reelScrollBound=true;
-    var tick=false;
-    wrap.addEventListener('scroll',function(){
-      if(tick)return;tick=true;
-      requestAnimationFrame(function(){tick=false;
-        var i=Math.round(wrap.scrollTop/wrap.clientHeight);
-        if(i!==activeReel)setActiveReel(i);
-      });
-    },{passive:true});
-  }
-}
-function setActiveReel(i){
-  activeReel=i;
-  $$('.reel').forEach(function(el){
-    var k=+el.dataset.i,v=el.querySelector('video');if(!v)return;
-    if(Math.abs(k-i)<=1){if(!v.src&&v.dataset.src){v.src=v.dataset.src;v.load()}}
-    else if(v.src){v.pause();v.removeAttribute('src');v.load()}
-    if(k===i&&state.cur==='reels'){v.muted=state.muted;v.play().catch(function(){v.muted=true;state.muted=true;syncMuteBtn();v.play().catch(function(){})})}
-    else v.pause();
-  });
-}
-function syncMuteBtn(){$('#reelMute').innerHTML=state.muted?IC.mute:IC.vol}
-$('#reelMute').onclick=function(){
-  state.muted=!state.muted;syncMuteBtn();
-  var v=$$('.reel video')[activeReel];if(v){v.muted=state.muted;if(!state.muted)v.play().catch(function(){})}
-  toast(state.muted?'الصوت مكتوم':'الصوت شغال 🔊');
-};
-syncMuteBtn();
+<!-- Edit caption -->
+<div class="overlay" id="ov-caption" role="dialog" aria-modal="true" aria-labelledby="capEditTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="capEditTitle" data-i18n="editCaptionTitle"></h2></div>
+    <div class="ovbody">
+      <div class="form-stack">
+        <div class="field"><label for="captionEditIn" data-i18n="createCaption"></label><textarea id="captionEditIn" rows="5" maxlength="2000" data-i18n-ph="editCaptionPh"></textarea></div>
+        <button class="btn primary lg block" type="button" id="captionSave" data-i18n="saveChanges"></button>
+      </div>
+    </div>
+  </div>
+</div>
 
-/* ================= profile ================= */
-var ptab='posts';
-function renderProfGrid(){
-  var g=$('#profGrid'),empty=$('#profEmpty');
-  if(ptab==='saved'){
-    var ids=Object.keys(state.saved).filter(function(k){return state.saved[k]});
-    var saved=ids.map(findPost).filter(Boolean);
-    if(!saved.length){g.innerHTML='';empty.innerHTML='<b>ما فيه منشورات محفوظة</b>اضغط أيقونة الحفظ على أي منشور.';empty.style.display='block';return}
-    empty.style.display='none';
-    g.innerHTML=saved.map(feedCellHTML).join('');
-    $$('#profGrid [data-post]').forEach(function(c){c.onclick=function(){openFeedPost(c.dataset.post)}});
-  }else{
-    var mine=state.myPosts.slice();
-    REAL_POSTS.forEach(function(p){if(p.u===ME.u&&!mine.some(function(m){return m.id===p.id}))mine.push(p)});
-    if(!mine.length){g.innerHTML='';empty.innerHTML='<b>حسابك جديد ✨</b>انشر أول منشور لك من زر +';empty.style.display='block';watchLazy(g);return}
-    empty.style.display='none';
-    g.innerHTML=mine.map(function(p){return feedCellHTML(p)}).join('');
-    $$('#profGrid [data-post]').forEach(function(c){c.onclick=function(){openFeedPost(c.dataset.post)}});
-  }
-  watchLazy(g);
-}
-$$('.ptabs button').forEach(function(b){b.onclick=function(){
-  ptab=b.dataset.ptab;
-  $$('.ptabs button').forEach(function(x){x.classList.toggle('on',x===b)});
-  renderProfGrid();
-}});
-$('#shareProf').onclick=function(){shareWisal('هذا حسابي في وصال')};
-$('#profMenu').onclick=function(){
-  if(confirmLogout())return;
-};
-var menuOpen=false;
-function confirmLogout(){
-  toast('وصال — اضغط مرة ثانية لتسجيل الخروج');
-  if(menuOpen){
-    menuOpen=false;
-    var tok=localStorage.getItem('wisal_token');
-    var done=function(){localStorage.removeItem('wisal_token');localStorage.removeItem('wisal_user');location.reload()};
-    if(!tok){done();return true}
-    fetch('/api/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+tok}}).then(done,done);
-    return true}
-  menuOpen=true;setTimeout(function(){menuOpen=false},3000);return false;
-}
-$('#profAv').onclick=function(){var inp=document.createElement('input');inp.type='file';inp.accept='image/*';
- inp.onchange=function(){var fd=new FormData();fd.append('media',inp.files[0]);
-  fetch('/api/me/avatar',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd})
-  .then(function(r){if(!r.ok)throw 0;toast('تغيرت صورة حسابك ✔')}).catch(function(){toast('ما تغيرت الصورة')})};
- inp.click();};
-$('#editProf').onclick=function(){
-  $('#edName').value=$('#profName').textContent;
-  $('#edBio').value=$('#profBio').textContent;
-  $('#edPrivate').checked=!!ME.is_private;
-  openOv('ov-edit');
-};
-$('#saveProf').onclick=function(){
-  var newName=$('#edName').value.trim()||ME.u,newBio=$('#edBio').value.trim(),priv=$('#edPrivate').checked;
-  var btn=this;btn.disabled=true;
-  api('/api/me','PATCH',{display_name:newName,bio:newBio})
-  .then(function(r){if(!r.ok)throw 0;return r.json()})
-  .then(function(){return api('/api/me/settings','PATCH',{is_private:priv})})
-  .then(function(r){if(!r.ok)throw 0;return r.json()})
-  .then(function(u){
-    ME.is_private=!!u.is_private;ME.name=newName;
-    $('#profName').textContent=newName;$('#profBio').textContent=newBio;
-    var lk=$('#profLock');if(lk)lk.textContent=ME.is_private?'🔒 حساب خاص':'';
-    loadProfile(ME.u);loadRealPosts();loadStories();
-    closeOv('ov-edit');toast(priv?'حسابك صار خاص 🔒':'حسابك صار عام');
-  }).catch(function(){toast('ما انحفظت التغييرات، حاول مرة ثانية');loadProfile(ME.u)})
-  .finally(function(){btn.disabled=false});
-};
-$('#changePassBtn').onclick=function(){
-  var cur=$('#edCurPass').value,nw=$('#edNewPass').value;
-  if(!cur){toast('اكتب كلمة المرور الحالية');return}
-  if(nw.length<6){toast('كلمة المرور الجديدة 6 أحرف على الأقل');return}
-  var btn=this;btn.disabled=true;
-  api('/api/me/password','POST',{current_password:cur,new_password:nw})
-  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'error');return d})})
-  .then(function(d){
-    if(d&&d.token)localStorage.setItem('wisal_token',d.token);
-    $('#edCurPass').value='';$('#edNewPass').value='';
-    toast('تغيرت كلمة المرور وطلعت كل الجلسات الثانية ✔');
-  }).catch(function(e){
-    if(e.message==='wrong_password')toast('كلمة المرور الحالية غير صحيحة');
-    else if(e.message==='invalid_password')toast('كلمة المرور الجديدة 6 أحرف على الأقل');
-    else if(e.message==='unauthorized')toast('انتهت جلستك، سجل دخولك من جديد');
-    else toast('ما تغيرت كلمة المرور، حاول مرة ثانية');
-  }).finally(function(){btn.disabled=false});
-};
+<!-- Share -->
+<div class="sheetwrap" id="shareSheet" role="dialog" aria-modal="true" aria-labelledby="shareTitle">
+  <div class="sheet">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <h3 id="shareTitle"><span data-ic="share"></span><span data-i18n="shareTitle"></span></h3>
+      <button class="sheet-close" type="button" data-sheet-close aria-label="" data-i18n-aria="cancel" data-ic="x"></button>
+    </div>
+    <div class="sheet-body" id="shList" style="padding:0 10px"></div>
+    <div class="sheet-body pad" style="padding-top:0">
+      <button class="btn gold share-out" type="button" id="shOut"><span data-ic="external"></span><span data-i18n="shareExternal"></span></button>
+    </div>
+  </div>
+</div>
 
-/* ================= comments ================= */
-var cmtTarget=null;
-function openComments(id){
-  cmtTarget=id;state.comments[id]=state.comments[id]||[];renderComments();
-  $('#commentsSheet').classList.add('on');
-  setTimeout(function(){$('#cmtIn').focus()},80);
-  var sid=serverPostId(id);
-  api('/api/posts/'+sid+'/comments').then(function(r){return r.ok?r.json():[]}).then(function(rows){
-    state.comments[id]=(Array.isArray(rows)?rows:[]).map(function(c){return {u:c.username,t:c.body,time:timeAgo(c.created_at)}});
-    if(cmtTarget===id)renderComments();
-  }).catch(function(){});
-}
-function renderComments(){
-  var all=state.comments[cmtTarget]||[];
-  $('#cmtList').innerHTML=all.length?all.map(function(c){
-    return '<div class="cmt">'+avHTML(c.u)+'<div class="ct"><b>'+esc(c.u)+'</b> '+esc(c.t)
-      +'<div class="cm">'+esc(c.time)+'</div></div></div>';
-  }).join(''):'<div class="empty" style="padding:18px;text-align:center;color:var(--mut)">ما في تعليقات بعد، كن أول من يعلّق.</div>';
-}
-function sendComment(){
-  var i=$('#cmtIn'),t=i.value.trim();if(!t)return;
-  api('/api/posts/'+serverPostId(cmtTarget)+'/comments','POST',{body:t}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(c){
-    (state.comments[cmtTarget]=state.comments[cmtTarget]||[]).push({u:ME.u,t:(c&&c.body)||t,time:'الآن'});
-    var p=findPost(cmtTarget);if(p)p.comments=(p.comments||0)+1;
-    i.value='';renderComments();
-    var el=$('.post[data-pid="'+cmtTarget+'"] .pcomments');
-    if(el)el.textContent='عرض كل التعليقات ('+cmtCount(cmtTarget)+')';
-  }).catch(function(){toast('ما انكتب التعليق، سجل دخولك أول')});
-}
-$('#cmtSend').onclick=sendComment;
-$('#cmtIn').addEventListener('keydown',function(e){if(e.key==='Enter')sendComment()});
-$('#commentsSheet').addEventListener('click',function(e){if(e.target===this)this.classList.remove('on')});
+<!-- Confirm dialog -->
+<div class="sheetwrap" id="confirmDialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+  <div class="sheet">
+    <div class="confirm-body">
+      <span class="confirm-ic" id="confirmIc"></span>
+      <h3 id="confirmTitle"></h3>
+      <p id="confirmBody"></p>
+      <div class="confirm-actions">
+        <button class="btn ghost" type="button" id="confirmCancel" data-i18n="cancel"></button>
+        <button class="btn danger" type="button" id="confirmOk"></button>
+      </div>
+    </div>
+  </div>
+</div>
 
-/* ================= notifications ================= */
-var NOTIF_TEXT={like:'أعجب بمنشورك',comment:'علّق على منشورك',follow:'بدأ بمتابعتك',message:'أرسل لك رسالة',follow_request:'طلب متابعتك',follow_accept:'قبل طلب متابعتك'};
-function renderNotifs(){
-  var el=$('#notifList');
-  if(!localStorage.getItem('wisal_token')){
-    el.innerHTML='<div class="secttl">الإشعارات</div><div class="empty" style="padding:18px;text-align:center;color:var(--mut)">سجل دخولك لتشوف إشعاراتك.</div>';
-    return;
-  }
-  el.innerHTML='<div class="secttl">الإشعارات</div><div class="empty" style="padding:18px;text-align:center;color:var(--mut)">جاري التحميل...</div>';
-  Promise.all([
-    api('/api/notifications').then(function(r){return r.ok?r.json():[]}),
-    api('/api/me/follow-requests').then(function(r){return r.ok?r.json():[]})
-  ]).then(function(res){
-    var ns=Array.isArray(res[0])?res[0]:[],reqs=Array.isArray(res[1])?res[1]:[];
-    var reqHtml='';
-    if(reqs.length){
-      reqHtml='<div class="secttl">طلبات المتابعة</div>'+reqs.map(function(u){
-        return '<div class="notif" data-req-row="'+u.id+'">'+avHTML(u.username)+'<div class="nt" style="flex:1"><b>'+esc(u.username)+'</b> <span>'+esc(u.display_name||'')+'</span>'
-          +'<div style="display:flex;gap:8px;margin-top:8px">'
-          +'<button class="followbtn" data-req-act="accept" data-req-id="'+u.id+'" style="margin:0;padding:6px 16px;min-height:32px">قبول</button>'
-          +'<button class="followbtn ing" data-req-act="reject" data-req-id="'+u.id+'" style="margin:0;padding:6px 16px;min-height:32px">رفض</button>'
-          +'</div></div></div>';
-      }).join('');
-    }
-    el.innerHTML=reqHtml+'<div class="secttl">الإشعارات</div>'+(ns.length?ns.map(function(n){
-      return '<div class="notif">'+avHTML(n.actor_username||'')+'<div class="nt"><b>'+esc(n.actor_username||'وصال')+'</b> '+esc(NOTIF_TEXT[n.type]||n.type||'')+' <span>'+esc(timeAgo(n.created_at))+'</span></div></div>';
-    }).join(''):'<div class="empty" style="padding:18px;text-align:center;color:var(--mut)">ما في إشعارات بعد.</div>');
-    $$('[data-req-act]',el).forEach(function(btn){btn.onclick=function(){
-      var id=btn.dataset.reqId,act=btn.dataset.reqAct;
-      btn.disabled=true;
-      api('/api/me/follow-requests/'+id+'/'+act,'POST')
-      .then(function(r){if(!r.ok)throw 0;return r.json()})
-      .then(function(){
-        toast(act==='accept'?'تم قبول طلب المتابعة ✔':'تم رفض طلب المتابعة');
-        renderNotifs();loadProfile(ME.u);loadRealPosts();loadStories();
-      }).catch(function(){btn.disabled=false;toast('ما تم تنفيذ الطلب، حاول مرة ثانية')});
-    }});
-  }).catch(function(){el.innerHTML='<div class="secttl">الإشعارات</div><div class="empty" style="padding:18px;text-align:center;color:var(--mut)">تعذر تحميل الإشعارات.</div>'});
-}
+<!-- Story viewer -->
+<div class="overlay" id="storyView" role="dialog" aria-modal="true" aria-label="">
+  <div class="story-stage">
+    <div class="story-frame">
+      <video id="storyMedia" playsinline muted loop></video>
+      <img id="storyImg" alt="">
+      <div class="sprog" id="sProg"></div>
+      <div class="shead">
+        <span class="av" id="sAv">و</span>
+        <b id="sName"></b>
+        <span class="stime" id="sTime"></span>
+        <button class="x" type="button" id="sClose" aria-label="" data-i18n-aria="storyCloseAria" data-ic="x"></button>
+      </div>
+      <button class="stap" type="button" id="sPrev" aria-label="" data-i18n-aria="storyPrevAria"></button>
+      <button class="stap" type="button" id="sNext" aria-label="" data-i18n-aria="storyNextAria"></button>
+      <div class="sreply">
+        <input id="sReplyIn" type="text" autocomplete="off" maxlength="2000" aria-label="">
+        <button class="s-send" type="button" id="sSend" aria-label="" data-i18n-aria="storySendAria" data-ic="send"></button>
+      </div>
+    </div>
+  </div>
+</div>
 
-/* ================= messages ================= */
-var THREADS=[],curThread=null;
-function ensureUser(username,displayName){
-  for(var i=0;i<USERS.length;i++)if(USERS[i].u===username)return USERS[i];
-  var x={u:username,name:displayName||username,c:'linear-gradient(135deg,#7a1030,#ff7a1a)',l:(username||'و')[0]};USERS.push(x);return x;
-}
-function loadThreads(){
-  if(!localStorage.getItem('wisal_token')){THREADS=[];renderMsgs();return}
-  api('/api/messages/threads').then(function(r){return r.ok?r.json():[]}).then(function(rows){
-    THREADS=(Array.isArray(rows)?rows:[]).map(function(t){ensureUser(t.username,t.display_name);
-      return {u:t.username,uid:t.id,name:t.display_name||t.username,msgs:[],time:timeAgo(t.last_at),last:{me:!!t.last_from_me,t:t.last_body}}});
-    renderMsgs();
-  }).catch(function(){});
-}
-function threadPreview(th){var last=th.msgs.length?th.msgs[th.msgs.length-1]:th.last;return last?{me:last.me,t:last.t}:{me:0,t:''}}
-function renderMsgs(q){
-  q=(q||'').trim();
-  var list=THREADS.filter(function(th){var u=userOf(th.u);return !q||u.u.indexOf(q)>-1||u.name.indexOf(q)>-1});
-  $('#msgList').innerHTML='<div class="secttl">الرسائل</div>'+(list.length?list.map(function(th){
-    var last=threadPreview(th);
-    return '<button class="msgrow" data-thread="'+THREADS.indexOf(th)+'">'
-      +'<span class="avwrap">'+avHTML(th.u)+'</span>'
-      +'<span style="min-width:0"><span class="mn">'+esc(th.name)+'</span><br>'
-      +'<span class="mp">'+(last.me?'أنت: ':'')+esc(last.t)+' · '+esc(th.time)+'</span></span></button>';
-  }).join(''):'<div class="empty" style="padding:18px;text-align:center;color:var(--mut)">ما في محادثات بعد. ابدأ محادثة من زر المشاركة أو من حساب.</div>');
-  $$('#msgList [data-thread]').forEach(function(b){b.onclick=function(){openChat(+b.dataset.thread)}});
-}
-$('#msgSearch').addEventListener('input',function(){renderMsgs(this.value)});
-$('#newMsg').innerHTML=IC.edit;
-$('#newMsg').onclick=function(){toast('افتح حساب أي شخص واضغط مشاركة لبدء محادثة معه')};
-function openChat(i){
-  curThread=THREADS[i];if(!curThread)return;
-  var u=userOf(curThread.u);
-  var av=$('#chatAv');av.style.background=u.c;av.textContent=u.l;
-  $('#chatName').textContent=u.name;
-  $('#chatLog').innerHTML='<div class="bub them">جاري التحميل...</div>';
-  openOv('ov-chat');
-  var th=curThread;
-  api('/api/messages?with='+th.uid).then(function(r){return r.ok?r.json():[]}).then(function(rows){
-    if(curThread!==th)return;
-    th.msgs=(Array.isArray(rows)?rows:[]).map(function(m){return {me:m.from_id===state.myId,t:m.body}});
-    renderChat();
-  }).catch(function(){th.msgs=[];renderChat()});
-}
-function renderChat(){
-  if(!curThread)return;
-  $('#chatLog').innerHTML=curThread.msgs.length?curThread.msgs.map(function(m){
-    return '<div class="bub '+(m.me?'me':'them')+'">'+esc(m.t)+'</div>';
-  }).join(''):'<div class="bub them">ابدأ المحادثة بأول رسالة</div>';
-  var log=$('#chatLog');log.scrollTop=log.scrollHeight;
-}
-function sendChat(){
-  var i=$('#chatIn'),t=i.value.trim();if(!t||!curThread)return;
-  var th=curThread;
-  api('/api/messages','POST',{to_id:th.uid,body:t}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(){
-    th.msgs.push({me:true,t:t});th.last={me:true,t:t};th.time='الآن';i.value='';renderChat();loadThreads();
-  }).catch(function(){toast('ما انرسلت الرسالة، سجل دخولك أول')});
-}
-$('#callBtn').title='معاينة الكاميرا (مكالمات الفيديو غير مفعّلة حالياً)';
-$('#callBtn').onclick=function(){
- var sheet=document.createElement('div');
- sheet.style.cssText='position:fixed;inset:0;z-index:99;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;padding:16px;text-align:center';
- sheet.innerHTML='<video id="callVid" autoplay playsinline muted style="width:100%;height:70%;object-fit:cover;border-radius:16px"></video>'
- +'<b style="margin:14px">معاينة الكاميرا فقط</b>'
- +'<span style="opacity:.75;font-size:13px;margin-bottom:14px">مكالمات الفيديو غير مفعّلة حالياً، وما يتم إرسال أي شيء للطرف الثاني.</span>'
- +'<button id="callEnd" style="padding:14px 34px;border:0;border-radius:30px;background:#e91e63;color:#fff;font-weight:700">إغلاق</button>';
- document.body.appendChild(sheet);
- var stream=null;
- navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(function(st){
-  stream=st;sheet.querySelector('#callVid').srcObject=st;
- }).catch(function(){toast('اسمح بالكاميرا لتجربة المعاينة')});
- sheet.querySelector('#callEnd').onclick=function(){
-  if(stream)stream.getTracks().forEach(function(t){t.stop()});sheet.remove();};};
-$('#chatSend').onclick=sendChat;
-$('#chatIn').addEventListener('keydown',function(e){if(e.key==='Enter')sendChat()});
+<div id="toast" role="status" aria-live="polite"></div>
 
-/* ================= create ================= */
-var pendingFile=null;
-$('#dropBtn').onclick=function(){$('#fileIn').click()};
-$('#fileIn').addEventListener('change',function(){
-  var f=this.files[0];if(!f)return;
-  pendingFile={file:f,url:URL.createObjectURL(f),isImg:f.type.indexOf('image')===0};
-  var pv=$('#createPreview');pv.style.display='block';
-  pv.innerHTML=pendingFile.isImg?'<img src="'+pendingFile.url+'" alt="">'
-    :'<video src="'+pendingFile.url+'" controls playsinline loop muted autoplay></video>';
-  $('#publishBtn').disabled=false;
-  $('#dropBtn').querySelector('b').textContent='غيّر الملف';
-});
-var pubKind='post';
-$('#kindPost').onclick=function(){pubKind='post';this.style.opacity=1;$('#kindStory').style.opacity=.55};
-$('#kindStory').onclick=function(){pubKind='story';this.style.opacity=1;$('#kindPost').style.opacity=.55};
-$('#publishBtn').onclick=function(){
-  if(!pendingFile)return;
-  var tok=localStorage.getItem('wisal_token');
-  if(!tok){toast('سجل دخولك أول');return}
-  var capT=$('#capIn').value.trim()||'منشور جديد على وصال #وصال';
-  var fd=new FormData();fd.append('media',pendingFile.file);fd.append('caption',capT);
-  fd.append('kind',pendingFile.isImg?'photo':'reel');
-  $('#publishBtn').textContent='جاري النشر...';$('#publishBtn').disabled=true;
-  fetch(pubKind==='story'?'/api/stories':'/api/posts',{method:'POST',
-    headers:{Authorization:'Bearer '+tok},body:fd})
-  .then(function(r){if(!r.ok)throw 0;return r.json()})
-  .then(function(saved){
-    var p={id:(saved&&saved.id)||('mine'+Date.now()),n:7,u:ME.u,kind:pendingFile.isImg?'photo':'reel',cap:capT,time:'الآن',likes:0,comments:0};
-    if(pendingFile.isImg){p.img=(saved&&saved.media_path)||pendingFile.url;p.src=null}else{p.src=(saved&&saved.media_path)||pendingFile.url;p.img=null}
-    if(pubKind!=='story'){state.myPosts.unshift(p);loadProfile(ME.u)}else{loadStories()}
-    pendingFile=null;$('#capIn').value='';$('#createPreview').style.display='none';
-    $('#createPreview').innerHTML='';$('#fileIn').value='';
-    closeOv('ov-create');renderFeed();renderProfGrid();go('home');window.scrollTo(0,0);
-    toast(pubKind==='story'?'اننشرت قصتك 🎉':'اننشر منشورك على وصال 🎉');
-  }).catch(function(){toast('ما اننشر، حاول مرة ثانية')})
-  .finally(function(){$('#publishBtn').textContent='نشر';$('#publishBtn').disabled=false});
-};
+<!-- Install guide (PWA) -->
+<div class="overlay" id="ov-install" role="dialog" aria-modal="true" aria-labelledby="installTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="installTitle" data-i18n="installCta"></h2></div>
+    <div class="ovbody">
+      <div class="install-hero">
+        <img src="/apple-touch-icon.png" alt="SOCIA" width="72" height="72">
+        <div><b>SOCIA</b><span data-i18n="installSub"></span></div>
+      </div>
+      <div class="install-status" id="installStatus"></div>
+      <button class="btn primary block hidden" id="installNow" type="button" data-i18n="installNow"></button>
+      <div class="set-group" data-pgroup="ios">
+        <div class="set-title"><span data-ic="phone"></span><span data-i18n="installIosTitle"></span></div>
+        <ol class="install-steps">
+          <li data-i18n="installIos1"></li>
+          <li data-i18n="installIos2"></li>
+          <li data-i18n="installIos3"></li>
+          <li data-i18n="installIos4"></li>
+        </ol>
+      </div>
+      <div class="set-group" data-pgroup="google">
+        <div class="set-title"><span data-ic="globe"></span><span data-i18n="installAndroidTitle"></span></div>
+        <ol class="install-steps">
+          <li data-i18n="installAndroid1"></li>
+          <li data-i18n="installAndroid2"></li>
+          <li data-i18n="installAndroid3"></li>
+        </ol>
+      </div>
+      <div class="set-group" data-pgroup="samsung">
+        <div class="set-title"><span data-ic="phone"></span><span data-i18n="installSamsungTitle"></span></div>
+        <ol class="install-steps">
+          <li data-i18n="installSamsung1"></li>
+          <li data-i18n="installSamsung2"></li>
+          <li data-i18n="installSamsung3"></li>
+        </ol>
+      </div>
+      <div class="install-note" data-i18n="installNote"></div>
+      <div class="install-note" data-i18n="installNotifNote"></div>
+    </div>
+  </div>
+</div>
 
-/* ================= navigation ================= */
-function openOv(id){$('#'+id).classList.add('on')}
-function closeOv(id){$('#'+id).classList.remove('on')}
-$$('[data-close]').forEach(function(b){b.onclick=function(){b.closest('.overlay').classList.remove('on')}});
-$$('[data-open]').forEach(function(b){b.onclick=function(){
-  if(b.dataset.open==='notifs')renderNotifs();
-  if(b.dataset.open==='msgs')renderMsgs();
-  openOv('ov-'+b.dataset.open);
-}});
-function pauseAll(){$$('video').forEach(function(v){if(!v.paused)v.pause()})}
-function go(name,reelAt){
-  if(name==='create'){openOv('ov-create');return}
-  if(name==='notifs'){renderNotifs();openOv('ov-notifs');return}
-  if(name==='msgs'){renderMsgs();openOv('ov-msgs');return}
-  state.cur=name;
-  ['home','explore','reels','profile'].forEach(function(s){
-    $('#scr-'+s).classList.toggle('on',s===name);
-  });
-  $$('#bottomnav [data-go]').forEach(function(b){b.classList.toggle('on',b.dataset.go===name)});
-  $$('#side .snav').forEach(function(b){b.classList.toggle('on',b.dataset.go===name)});
-  if(name==='reels'){
-    buildReels();
-    var wrap=$('#reelswrap');
-    if(typeof reelAt==='number'){
-      requestAnimationFrame(function(){wrap.scrollTop=reelAt*wrap.clientHeight;setActiveReel(reelAt)});
-    }else setActiveReel(activeReel<0?0:activeReel);
-  }else{
-    $$('.reel video').forEach(function(v){v.pause()});
-    if(name==='home')feedPlayIO();else $$('#feed video').forEach(function(v){v.pause()});
-    if(name==='profile')renderProfGrid();
-    if(name==='explore')renderExplore($('#searchIn').value);
-    window.scrollTo(0,0);
-  }
-}
-$$('[data-go]').forEach(function(b){b.onclick=function(){go(b.dataset.go)}});
+<!-- Upcoming features (coming soon, no payments) -->
+<div class="overlay" id="ov-coming" role="dialog" aria-modal="true" aria-labelledby="comingTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="comingTitle" data-i18n="comingTitle"></h2></div>
+    <div class="ovbody">
+      <p class="coming-sub" data-i18n="comingSub"></p>
+      <div class="coming-list" id="comingList"></div>
+      <div class="install-note" data-i18n="comingNotice"></div>
+    </div>
+  </div>
+</div>
 
-/* nav icons */
-var NAV=[['home','الرئيسية'],['explore','بحث'],['create','إنشاء'],['reels','ريلز'],['notifs','الإشعارات'],['msgs','الرسائل'],['profile','ملفي']];
-var NAVIC={home:IC.home,explore:IC.search,create:IC.plus,reels:IC.reels,notifs:IC.heart,msgs:IC.msg,profile:IC.home};
-$$('#side .snav').forEach(function(b){
-  var k=b.dataset.go;
-  var label=NAV.filter(function(n){return n[0]===k})[0][1];
-  b.innerHTML=(k==='profile'?'<span class="av" style="width:26px;height:26px;font-size:12px;background:var(--grad)">و</span>':NAVIC[k])+'<span>'+label+'</span>';
-});
-var bn=$$('#bottomnav [data-go]');
-bn[0].innerHTML=IC.home;bn[1].innerHTML=IC.search;bn[2].innerHTML=IC.plus;bn[3].innerHTML=IC.reels;
-$('[data-open="notifs"]').innerHTML=IC.heart;
-$('[data-open="msgs"]').insertAdjacentHTML('afterbegin',IC.msg);
-$$('.back').forEach(function(b){b.innerHTML=IC.back});
-$$('[data-ic="search"]').forEach(function(s){s.innerHTML=IC.search});
-$$('[data-ic="chev"]').forEach(function(s){s.innerHTML=IC.chev});
-$('.profhead [data-go="create"]').innerHTML=IC.plus;
-$('#profMenu').innerHTML=IC.menu;
-$('[data-ptab="posts"]').innerHTML=IC.grid;
-$('[data-ptab="reels"]').innerHTML=IC.reels;
-$('[data-ptab="saved"]').innerHTML=IC.save;
+<!-- Content moderation decision (reason + advice + appeal) -->
+<div class="overlay" id="ov-mod" role="dialog" aria-modal="true" aria-labelledby="modTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="modTitle"></h2></div>
+    <div class="ovbody">
+      <div class="mod-card">
+        <div class="mod-summary" id="modSummary"></div>
+        <ul class="mod-reasons" id="modReasons"></ul>
+        <div class="mod-advice" id="modAdvice"></div>
+        <div class="mod-actions">
+          <button class="btn ghost" type="button" id="modEditBtn" data-close data-i18n="modEditBtn"></button>
+          <button class="btn primary" type="button" id="modAppealBtn" data-i18n="modAppealBtn"></button>
+        </div>
+        <div class="mod-note" id="modNote" data-i18n="modAppealNote"></div>
+      </div>
+    </div>
+  </div>
+</div>
 
-/* ================= login ================= */
-var signup=false;
-$('#liSwitch').onclick=function(){
-  signup=!signup;
-  $('#liName').style.display=signup?'block':'none';
-  $('#liGo').textContent=signup?'إنشاء الحساب':'تسجيل الدخول';
-  $('#liSwitchTxt').textContent=signup?'عندك حساب؟':'ما عندك حساب؟';
-  this.textContent=signup?'تسجيل الدخول':'إنشاء حساب';
-};
-$('#liGo').onclick=function(){
-  var u=$('#liUser').value.trim(),p=$('#liPass').value;
-  if(!u){toast('اكتب اسم المستخدم');return}
-  if(!p){toast('اكتب كلمة المرور');return}
-  var url,body;
-  if(signup){url='/api/auth/register';body={username:u,password:p,display_name:$('#liName').value.trim()||u}}
-  else{url='/api/auth/login';body={username:u,password:p}}
-  $('#liGo').textContent='جاري الدخول...';
-  fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-  .then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'خطأ بالدخول');return d})})
-  .then(function(d){
-    var uname=(d.user&&d.user.username)||u;
-    localStorage.setItem('wisal_token',d.token);localStorage.setItem('wisal_user',uname);
-    ME.u=uname;ME.name=(d.user&&d.user.display_name)||uname;ME.founder=!!(d.user&&d.user.is_founder);state.myId=d.user?d.user.id:null;
-    applyProfile(uname);loadThreads();loadSaves();loadRealPosts();
-    $('#login').classList.add('off');document.body.classList.remove('locked');
-    toast('هلا فيك في وصال 👋');go('home');
-  }).catch(function(e){
-    var map={'invalid username':'اسم المستخدم غير صالح: 3-30 حرفًا/رقمًا بدون مسافات (يسمح بـ . و _)','username taken':'اسم المستخدم محجوز، جرّب اسمًا ثانيًا','invalid login':'اسم المستخدم أو كلمة المرور غير صحيحة'};
-    toast(map[e.message]||e.message||'ما قدرنا ندخلك، تأكد من البيانات');
-  })
-  .finally(function(){$('#liGo').textContent=signup?'إنشاء الحساب':'تسجيل الدخول'});
-};
-$('#liPass').addEventListener('keydown',function(e){if(e.key==='Enter')$('#liGo').click()});
+<!-- Review history & appeals -->
+<div class="overlay" id="ov-review" role="dialog" aria-modal="true" aria-labelledby="reviewTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="reviewTitle" data-i18n="modReviewTitle"></h2></div>
+    <div class="ovbody">
+      <p class="coming-sub" data-i18n="modReviewDesc"></p>
+      <div class="set-group"><div class="set-row"><div class="meta"><span data-i18n="modStandardsNote"></span></div></div></div>
+      <div id="reviewList" class="review-list"></div>
+      <div id="reviewSanctions" class="review-sanctions"></div>
+    </div>
+  </div>
+</div>
 
-/* restore session */
-(function(){var t=localStorage.getItem('wisal_token'),u=localStorage.getItem('wisal_user');
- if(!t||!u)return;
- fetch('/api/me',{headers:{Authorization:'Bearer '+t}}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(me){
-   ME.u=me.username;ME.name=me.display_name||me.username;ME.founder=!!me.is_founder;ME.is_private=!!me.is_private;state.myId=me.id;
-   applyProfile(me.username);loadThreads();loadSaves();
-   $('#login').classList.add('off');document.body.classList.remove('locked');
- }).catch(function(){localStorage.removeItem('wisal_token');localStorage.removeItem('wisal_user')});})();
-/* init */
-loadStories();loadRealPosts();renderFeed();renderExplore('');renderProfGrid();loadThreads();renderNotifs();
-</script>
+<!-- Change password -->
+<div class="overlay" id="ov-pass" role="dialog" aria-modal="true" aria-labelledby="passTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="passTitle" data-i18n="passTitle"></h2></div>
+    <div class="ovbody">
+      <div class="set-group">
+        <div class="field"><label for="passCur" data-i18n="passCurrent"></label><input class="input" id="passCur" type="password" autocomplete="current-password" maxlength="72"></div>
+        <div class="field"><label for="passNew" data-i18n="passNew"></label><input class="input" id="passNew" type="password" autocomplete="new-password" maxlength="72"></div>
+      </div>
+      <div class="set-row"><div class="meta"><span data-i18n="passNote"></span></div></div>
+      <button class="btn primary lg block" type="button" id="passSave" data-i18n="passSave"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Blocked accounts -->
+<div class="overlay" id="ov-blocked" role="dialog" aria-modal="true" aria-labelledby="blockedTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="blockedTitle" data-i18n="setBlocked"></h2></div>
+    <div class="ovbody">
+      <p class="coming-sub" data-i18n="setBlockedDesc"></p>
+      <div id="blockedList" class="review-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Delete account -->
+<div class="overlay" id="ov-delete" role="dialog" aria-modal="true" aria-labelledby="delTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="delTitle" data-i18n="deleteAccountTitle"></h2></div>
+    <div class="ovbody">
+      <div class="mod-card">
+        <div class="mod-summary" style="color:#FDA4AF" data-i18n="deleteAccountBody"></div>
+        <div class="field" style="margin-top:14px"><label for="delPass" data-i18n="deleteAccountPassword"></label><input class="input" id="delPass" type="password" autocomplete="current-password" maxlength="72"></div>
+        <div class="mod-actions">
+          <button class="btn ghost" type="button" data-close data-i18n="cancel"></button>
+          <button class="btn danger" type="button" id="delDo" data-i18n="deleteAccountConfirm"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/i18n.js" defer></script>
+<script src="/app.js" defer></script>
 </body>
 </html>

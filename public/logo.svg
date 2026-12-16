@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="SOCIA">
+  <defs>
+    <linearGradient id="socia-v" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C4B5FD"/><stop offset=".45" stop-color="#8B5CF6"/><stop offset="1" stop-color="#4C1D95"/>
+    </linearGradient>
+    <linearGradient id="socia-g" x1="8" y1="54" x2="56" y2="10" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B8893E"/><stop offset=".5" stop-color="#F3D9A4"/><stop offset="1" stop-color="#D9AE62"/>
+    </linearGradient>
+    <radialGradient id="socia-glow" cx="0" cy="0" r="1" gradientTransform="translate(32 32) rotate(90) scale(30)">
+      <stop stop-color="#8B5CF6" stop-opacity=".55"/><stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="19" fill="#0B0912"/>
+  <circle cx="32" cy="32" r="26" fill="url(#socia-glow)"/>
+  <rect x="2.5" y="2.5" width="59" height="59" rx="18.5" stroke="url(#socia-g)" stroke-opacity=".55"/>
+  <circle cx="32" cy="32" r="16.5" fill="url(#socia-v)"/>
+  <ellipse cx="32" cy="32" rx="24" ry="8.5" transform="rotate(-28 32 32)" stroke="url(#socia-g)" stroke-width="1.6" stroke-opacity=".9"/>
+  <path d="M39.5 24.6c-1.6-2.7-4.4-4.2-7.6-4.2-4.4 0-7.6 2.4-7.6 6 0 7.2 15.4 3.8 15.4 11 0 3.6-3.4 6-8 6-3.4 0-6.3-1.4-8.1-4.2" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="49.5" cy="19" r="2.4" fill="#F3D9A4"/>
+</svg>
