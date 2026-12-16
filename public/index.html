@@ -416,7 +416,7 @@ img,video{display:block}
 
 <!-- story viewer -->
 <div class="overlay" id="storyView"><div class="ovinner">
-  <video id="storyMedia" playsinline muted loop></video>
+  <video id="storyMedia" playsinline muted loop></video><img id="storyImg" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none">
   <div class="sprog" id="sProg"></div>
   <div class="shead"><span class="av" id="sAv"></span><b id="sName"></b><span id="sTime"></span>
     <button class="x" id="sClose" aria-label="إغلاق">✕</button></div>
@@ -576,8 +576,9 @@ function showStory(){
   var st=REAL_STORIES[sPos];if(!st){$('#storyView').classList.remove('on');return}
   api('/api/stories/'+st.id+'/view','POST').catch(function(){});
   var v=$('#storyMedia');
-  if(/\.(mp4|mov|webm)$/i.test(st.media_path)){v.style.display='';v.src=st.media_path;v.currentTime=0;v.play().catch(function(){})}
-  else{v.pause();v.removeAttribute('src');v.poster=st.media_path}
+  var im=$('#storyImg');
+  if(/\.(mp4|mov|webm)$/i.test(st.media_path)){im.style.display='none';v.style.display='';v.src=st.media_path;v.currentTime=0;v.play().catch(function(){})}
+  else{v.pause();v.style.display='none';im.src=st.media_path;im.style.display='block'}
   var av=$('#sAv');av.textContent=(st.username||'و')[0];
   $('#sName').textContent=st.username;$('#sTime').textContent=timeAgo(new Date(Date.now()-(REAL_STORIES.length-sPos)*3600000));
   $('#sReplyIn').placeholder='رد على '+st.username+'…';
