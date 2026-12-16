@@ -693,7 +693,12 @@ function renderExplore(q){
     return !q||cap(i).toLowerCase().indexOf(q)>-1||('ريلز '+(i+1)).indexOf(q)>-1});
   $('#exploreGrid').innerHTML=idx.map(cellHTML).join('')||'<div class="empty" style="grid-column:1/-1"><b>ما لقينا شي</b>جرّب كلمة ثانية.</div>';
   watchLazy($('#exploreGrid'));bindCells($('#exploreGrid'));
-  var accts=q?USERS.filter(function(u){return u.u.indexOf(q)>-1||u.name.indexOf(q)>-1}):[];
+  var accts=[];
+  if(q){fetch('/api/search?q='+encodeURIComponent(q)).then(function(r){return r.json()}).then(function(us){
+   $('#searchAccts').innerHTML=us.map(function(u){USER_IDS[u.username]=u.id;
+    return '<div class="acct">'+avHTML(u.username)+'<div><div class="nm">'+esc(u.username)+'</div><div class="sb">'+esc(u.display_name||'')+'</div></div>'
+     +(u.username===ME.u?'':'<button class="followbtn" data-follow="'+esc(u.username)+'">متابعة</button>')+'</div>'}).join('');
+   bindFollows($('#searchAccts'));}).catch(function(){});}
   $('#searchAccts').innerHTML=accts.map(function(u){
     return '<div class="acct">'+avHTML(u.u)+'<div><div class="nm">'+esc(u.u)+'</div><div class="sb">'+esc(u.name)+'</div></div>'
       +(u.u===ME.u?'':'<button class="followbtn '+(state.following[u.u]?'ing':'')+'" data-follow="'+u.u+'">'+(state.following[u.u]?'تتابعه':'متابعة')+'</button>')+'</div>';
@@ -824,6 +829,11 @@ function confirmLogout(){
   if(menuOpen){menuOpen=false;$('#login').classList.remove('off');document.body.classList.add('locked');pauseAll();return true}
   menuOpen=true;setTimeout(function(){menuOpen=false},3000);return false;
 }
+$('#profAv').onclick=function(){var inp=document.createElement('input');inp.type='file';inp.accept='image/*';
+ inp.onchange=function(){var fd=new FormData();fd.append('media',inp.files[0]);
+  fetch('/api/me/avatar',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd})
+  .then(function(r){if(!r.ok)throw 0;toast('تغيرت صورة حسابك ✔')}).catch(function(){toast('ما تغيرت الصورة')})};
+ inp.click();};
 $('#editProf').onclick=function(){
   $('#edName').value=$('#profName').textContent;
   $('#edBio').value=$('#profBio').textContent;
