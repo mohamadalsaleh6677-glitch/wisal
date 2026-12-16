@@ -1,5 +1,5 @@
 'use strict';
-// Durable media storage for WISAL.
+// Durable media storage for SOCIA.
 // Drivers:
 //   db    -> PostgreSQL table media_files (durable, works with the existing Render Postgres)
 //   s3    -> any S3-compatible bucket (Cloudflare R2, AWS S3, ...) via @aws-sdk/client-s3
@@ -61,10 +61,6 @@ class DbStorage {
     if (!rows[0]) return null;
     return { contentType: rows[0].content_type, size: Number(rows[0].size) };
   }
-  async saveFile(name, filePath, contentType, userId) {
-    const buf = await fs.promises.readFile(filePath);
-    await this.save(name, buf, contentType, userId);
-  }
   async readRange(name, start, end) {
     const { rows } = await this.pool.query(
       'SELECT substring(data from $2 for $3) AS chunk FROM media_files WHERE name=$1',
@@ -77,16 +73,6 @@ class LocalStorage {
   constructor(dir) { this.dir = dir; this.driver = 'local'; fs.mkdirSync(dir, { recursive: true }); }
   _p(name) { return path.join(this.dir, name); }
   async save(name, buffer) { await fs.promises.writeFile(this._p(name), buffer); }
-  async saveFile(name, filePath) { await fs.promises.copyFile(filePath, this._p(name)); }
-  async openReadStream(name, start, end) {
-    const stream = fs.createReadStream(this._p(name), { start, end });
-    return await new Promise((resolve, reject) => {
-      const onOpen = () => { stream.removeListener('error', onErr); resolve(stream); };
-      const onErr = e => { stream.removeListener('open', onOpen); reject(e); };
-      stream.once('open', onOpen);
-      stream.once('error', onErr);
-    });
-  }
   async stat(name) {
     try {
       const st = await fs.promises.stat(this._p(name));
@@ -124,30 +110,6 @@ class S3Storage {
   async save(name, buffer, contentType) {
     const { PutObjectCommand } = require('@aws-sdk/client-s3');
     await this.client.send(new PutObjectCommand({ Bucket: this.bucket, Key: name, Body: buffer, ContentType: contentType }));
-  }
-  async saveFile(name, filePath, contentType) {
-    const { PutObjectCommand } = require('@aws-sdk/client-s3');
-    const st = await fs.promises.stat(filePath);
-    await this.client.send(new PutObjectCommand({
-      Bucket: this.bucket, Key: name, Body: fs.createReadStream(filePath),
-      ContentLength: st.size, ContentType: contentType,
-    }));
-  }
-  async openReadStream(name, start, end) {
-    const { GetObjectCommand } = require('@aws-sdk/client-s3');
-    try {
-      const r = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: name, Range: `bytes=${start}-${end}` }));
-      const body = r.Body;
-      if (body && typeof body.pipe === 'function') return body;
-      if (body && typeof body.transformToWebStream === 'function') {
-        const { Readable } = require('stream');
-        return Readable.fromWeb(body.transformToWebStream());
-      }
-      return null;
-    } catch (e) {
-      if (e && (e.$metadata?.httpStatusCode === 404 || e.name === 'NoSuchKey' || e.name === 'NotFound')) return null;
-      throw e;
-    }
   }
   async stat(name) {
     const { HeadObjectCommand } = require('@aws-sdk/client-s3');

@@ -8,20 +8,21 @@ const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
-const crypto = require('crypto');
+const zlib = require('zlib');
 const { Pool } = require('pg');
 const { rateLimit } = require('express-rate-limit');
 const {
   createStorage, detectMediaType, mimeFromName, isValidMediaName, newMediaName, EXT_BY_MIME,
 } = require('./storage');
-const { isValidUsername, auditUsernames } = require('./usernames');
+const { createAdmin, loadSettings } = require('./admin');
+const { createModeration } = require('./moderation-service');
+const modEngine = require('./moderation');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const SCHEMA_SQL = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
 
+const USERNAME_RE = /^[A-Za-z0-9_.\u0600-\u06FF ]{3,30}$/;
 const POST_KINDS = ['photo', 'video', 'reel', 'text'];
-const DEFAULT_MAX_UPLOAD_MB = 25;
 const AVATAR_RE = /^\/media\/[A-Za-z0-9_-]{8,80}(\.[A-Za-z0-9]{1,8})?$/;
 
 class HttpError extends Error {
@@ -42,45 +43,6 @@ function parseRange(header, size) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return 'invalid';
   end = Math.min(end, size - 1);
   return { start, end };
-}
-
-function resolveMaxUploadMB(env) {
-  const raw = env.MAX_UPLOAD_MB;
-  if (raw === undefined || raw === null || String(raw).trim() === '') return DEFAULT_MAX_UPLOAD_MB;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_UPLOAD_MB;
-  return Math.min(Math.max(n, 0.001), 1024);
-}
-
-// Stream a byte range to the response without loading a whole file in memory.
-// Local/S3 use native streams; the PostgreSQL driver reads bounded 512KB chunks.
-async function streamMediaRange(res, storage, name, start, end) {
-  if (typeof storage.openReadStream === 'function') {
-    let stream;
-    try { stream = await storage.openReadStream(name, start, end); } catch { return false; }
-    if (!stream) return false;
-    await new Promise(resolve => {
-      let done = false;
-      const finish = () => { if (!done) { done = true; resolve(); } };
-      stream.on('error', () => { if (!res.headersSent) res.status(500).end(); else res.destroy(); finish(); });
-      res.on('close', () => { if (stream.destroy) stream.destroy(); finish(); });
-      stream.on('end', finish);
-      stream.pipe(res);
-    });
-    return true;
-  }
-  const CHUNK = 512 * 1024;
-  let pos = start;
-  while (pos <= end) {
-    if (res.destroyed) return true;
-    const chunkEnd = Math.min(end, pos + CHUNK - 1);
-    const buf = await storage.readRange(name, pos, chunkEnd);
-    if (!buf || !buf.length) return pos === start ? false : true;
-    if (!res.write(buf)) await new Promise(r => res.once('drain', r));
-    pos += buf.length;
-  }
-  res.end();
-  return true;
 }
 
 function makeLimiter({ windowMs, limit, skipSuccessfulRequests = false }) {
@@ -125,41 +87,79 @@ async function createApp(env = process.env) {
   const pool = new Pool({ connectionString: env.DATABASE_URL });
   pool.on('error', e => console.error('[db] idle client error', e.message));
   await pool.query(SCHEMA_SQL);
-
-  // Read-only audit: report legacy username conflicts without renaming anything.
-  try {
-    const { rows: existingUsers } = await pool.query('SELECT id, username FROM users');
-    const audit = auditUsernames(existingUsers);
-    if (audit.duplicates.length) {
-      console.warn('[usernames] case-insensitive duplicates detected (no names were changed):', JSON.stringify(audit.duplicates));
-    }
-    if (audit.invalid.length) {
-      console.warn(`[usernames] ${audit.invalid.length} legacy username(s) do not match new registration rules; kept unchanged and still able to log in`);
-    }
-  } catch (e) { console.warn('[usernames] audit skipped:', e.message); }
+  const moderation = createModeration({ pool, env, log: console });
+  const admin = createAdmin({ pool, env, jwtSecret: JWT_SECRET, log: console, moderation });
+  await admin.bootstrapOwner();
 
   const storage = createStorage({ pool, uploadDir, env });
   await migrateLocalUploads({ storage, uploadDir });
 
-  const maxUploadMB = resolveMaxUploadMB(env);
-  const maxUploadBytes = Math.max(1, Math.floor(maxUploadMB * 1024 * 1024));
-  // Files are received in a temporary folder on disk (never fully buffered in RAM),
-  // validated by magic bytes, streamed to durable storage, then deleted.
-  const tmpUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wisal-upload-'));
   const upload = multer({
-    storage: multer.diskStorage({
-      destination: (req, file, cb) => cb(null, tmpUploadDir),
-      filename: (req, file, cb) => cb(null, crypto.randomBytes(12).toString('hex')),
-    }),
-    limits: { fileSize: maxUploadBytes, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 },
+    storage: multer.memoryStorage(),
+    limits: { fileSize: Number(env.MAX_UPLOAD_MB || 200) * 1024 * 1024, files: 1, fields: 10 },
   });
-  const removeTempUpload = file => {
-    if (file && file.path) fs.promises.unlink(file.path).catch(() => {});
-  };
 
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', env.TRUST_PROXY === undefined ? 1 : Number(env.TRUST_PROXY));
+
+  // ---- response compression (brotli/gzip, built-in zlib — no extra dependency) ----
+  // Streams pass through untouched (video/range requests); only compressible text-like bodies >= 1KB are buffered.
+  app.use((req, res, next) => {
+    const ae = String(req.headers['accept-encoding'] || '');
+    const useBr = /\bbr\b/.test(ae); const useGzip = /\bgzip\b/.test(ae);
+    if (req.method === 'HEAD' || (!useBr && !useGzip)) return next();
+    const origWrite = res.write.bind(res); const origEnd = res.end.bind(res);
+    let mode = 'undecided'; const chunks = [];
+    const compressible = () => {
+      const ct = String(res.getHeader('Content-Type') || '');
+      if (!/^(text\/|application\/(json|javascript|manifest\+json|xml)|image\/svg)/i.test(ct)) return false;
+      if (String(res.getHeader('Cache-Control') || '').includes('no-transform')) return false;
+      if (res.getHeader('Content-Encoding')) return false;
+      return true;
+    };
+    const passthrough = () => { res.write = origWrite; res.end = origEnd; };
+    res.write = function (chunk, enc, cb) {
+      if (mode === 'undecided') {
+        if (!compressible()) { passthrough(); return origWrite(chunk, enc, cb); }
+        mode = 'buffer';
+      }
+      if (mode === 'buffer') {
+        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof enc === 'string' ? enc : 'utf8'));
+        if (typeof enc === 'function') enc(); else if (typeof cb === 'function') cb();
+        return true;
+      }
+      return origWrite(chunk, enc, cb);
+    };
+    res.end = function (chunk, enc, cb) {
+      if (typeof chunk === 'function') { cb = chunk; chunk = undefined; }
+      if (mode === 'undecided') {
+        if (!compressible()) { passthrough(); return origEnd(chunk, enc, cb); }
+        mode = 'buffer';
+      }
+      if (mode !== 'buffer') return origEnd(chunk, enc, cb);
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof enc === 'string' ? enc : 'utf8'));
+      const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+      const status = res.statusCode;
+      if (status < 200 || status === 204 || status === 304 || buf.length < 1024) {
+        passthrough(); if (typeof cb === 'function') res.once('finish', cb);
+        return origEnd(buf);
+      }
+      let out;
+      try {
+        out = useBr
+          ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } })
+          : zlib.gzipSync(buf, { level: 6 });
+      } catch (e) { passthrough(); return origEnd(buf); }
+      res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Length', String(out.length));
+      passthrough(); if (typeof cb === 'function') res.once('finish', cb);
+      return origEnd(out);
+    };
+    next();
+  });
 
   // ---- security headers ----
   app.use(helmet({
@@ -195,6 +195,11 @@ async function createApp(env = process.env) {
     maxAge: 600,
   }));
 
+  // API responses (sessions, private messages, notifications) must never be cached by browsers or proxies.
+  app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); res.set('Pragma', 'no-cache'); next(); });
+  // The admin panel is not linked anywhere in the public app and must not be indexed by search engines.
+  app.use('/admin', (req, res, next) => { res.set('X-Robots-Tag', 'noindex, nofollow, noarchive'); next(); });
+
   app.use(express.json({ limit: '1mb' }));
 
   // ---- rate limits ----
@@ -211,109 +216,85 @@ async function createApp(env = process.env) {
   app.use('/api', apiLimiter);
 
   // ---- auth helpers ----
-  // Token version (tv) is checked against users.token_version on every request so
-  // logout / password change invalidate issued tokens immediately.
-  const sign = u => jwt.sign(
-    { id: u.id, username: u.username, tv: Number(u.token_version || 0) },
-    JWT_SECRET, { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN || '30d' });
+  const sign = u => jwt.sign({ id: u.id, username: u.username, tv: Number(u.token_version || 0) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN || '30d' });
   const bearer = req => str(req.headers.authorization).replace(/^Bearer\s+/i, '');
   const userFromReq = req => { try { return jwt.verify(bearer(req), JWT_SECRET, { algorithms: ['HS256'] }); } catch { return null; } };
-  const auth = ah(async (req, res, next) => {
-    const payload = userFromReq(req);
-    if (!payload || !payload.id) return res.status(401).json({ error: 'unauthorized' });
-    const { rows } = await pool.query(
-      'SELECT id, username, display_name, avatar_url, bio, is_founder, is_private, token_version FROM users WHERE id=$1',
-      [payload.id]);
-    const u = rows[0];
-    if (!u || Number(payload.tv || 0) !== Number(u.token_version || 0)) {
-      return res.status(401).json({ error: 'unauthorized' });
+  const auth = (req, res, next) => {
+    const u = userFromReq(req);
+    if (!u || !u.id) return res.status(401).json({ error: 'unauthorized' });
+    req.user = u;
+    pool.query('SELECT moderation_status, suspended_until, token_version, is_private FROM users WHERE id=$1', [u.id]).then(async r => {
+      if (!r.rows[0]) return res.status(401).json({ error: 'unauthorized' });
+      const row = r.rows[0];
+      // Tokens issued before a password change / account deletion carry an older version and stop working.
+      if (Number(u.tv || 0) !== Number(row.token_version || 0)) return res.status(401).json({ error: 'session_expired' });
+      if (row.moderation_status !== 'active') {
+        // Temporary suspensions expire on their own; bans never do.
+        if (row.moderation_status === 'disabled' && row.suspended_until && new Date(row.suspended_until) <= new Date()) {
+          await pool.query("UPDATE users SET moderation_status='active', moderation_reason=NULL, suspended_until=NULL WHERE id=$1 AND moderation_status='disabled' AND suspended_until IS NOT NULL AND suspended_until <= now()", [u.id]);
+          await pool.query("UPDATE user_sanctions SET is_active=FALSE WHERE user_id=$1 AND type='suspension' AND is_active=TRUE AND expires_at IS NOT NULL AND expires_at <= now()", [u.id]);
+          return next();
+        }
+        return res.status(403).json({ error: row.moderation_status === 'banned' ? 'account_banned' : 'account_disabled' });
+      }
+      next();
+    }).catch(next);
+  };
+  // Signed-in users who are suspended/banned may still read their own moderation record and appeal.
+  const authSoft = (req, res, next) => {
+    const u = userFromReq(req);
+    if (!u || !u.id) return res.status(401).json({ error: 'unauthorized' });
+    pool.query('SELECT id, username, moderation_status, token_version FROM users WHERE id=$1', [u.id]).then(r => {
+      if (!r.rows[0]) return res.status(401).json({ error: 'unauthorized' });
+      if (Number(u.tv || 0) !== Number(r.rows[0].token_version || 0)) return res.status(401).json({ error: 'session_expired' });
+      req.user = { ...u, username: r.rows[0].username, moderation_status: r.rows[0].moderation_status };
+      next();
+    }).catch(next);
+  };
+  const featureGate = ah(async (req, res, next) => {
+    const { rows } = await pool.query('SELECT restricted_until, restriction_reason FROM users WHERE id=$1', [req.user.id]);
+    const r = rows[0];
+    if (r && r.restricted_until && new Date(r.restricted_until) > new Date()) {
+      return res.status(403).json({ error: 'feature_restricted', restricted_until: r.restricted_until, reason: r.restriction_reason || null });
     }
-    req.user = { id: u.id, username: u.username, is_private: u.is_private === true, token_version: Number(u.token_version || 0) };
     next();
   });
-  async function optionalUser(req) {
-    const payload = userFromReq(req);
-    if (!payload || !payload.id) return null;
-    const { rows } = await pool.query(
-      'SELECT id, username, display_name, avatar_url, bio, is_founder, is_private, token_version FROM users WHERE id=$1',
-      [payload.id]);
-    const u = rows[0];
-    if (!u || Number(payload.tv || 0) !== Number(u.token_version || 0)) return null;
-    return u;
-  }
+  const reasonDetails = codes => (codes || []).map(code => ({ code, ...(modEngine.REASONS[code] || {}) }));
+  const blockedBody = (result, extra = {}) => ({
+    error: result.decision === 'rejected' ? 'moderation_rejected' : (result.decision === 'needs_edit' ? 'moderation_needs_edit' : 'moderation_review'),
+    decision: result.decision, severity: result.severity, categories: result.categories,
+    reasons: result.reasons, reasons_detail: reasonDetails(result.reasons),
+    matched: (result.matched || []).map(m => ({ cat: m.cat, sev: m.sev, count: m.count })), ...extra,
+  });
+  const moderationView = result => ({
+    decision: result.decision, severity: result.severity, categories: result.categories,
+    reasons: result.reasons, reasons_detail: reasonDetails(result.reasons),
+  });
   const pub = u => ({
     id: u.id, username: u.username, display_name: u.display_name, avatar_url: u.avatar_url,
-    bio: u.bio, is_founder: u.is_founder === true, is_private: u.is_private === true,
+    bio: u.bio, is_founder: u.is_founder, is_private: u.is_private,
   });
+  // NOTE: users have no email/phone columns at all, and password_hash / token_version are never included in API output.
+  const isBlockedBetween = async (a, b) => {
+    if (!a || !b || a === b) return false;
+    const r = await pool.query(
+      'SELECT 1 FROM user_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1) LIMIT 1', [a, b]);
+    return !!r.rows[0];
+  };
 
-  // ---- privacy + signed media URLs ----
-  // A private account's content is visible only to the owner and accepted followers.
-  async function canViewUser(viewerId, ownerId) {
-    if (!ownerId) return false;
-    const { rows } = await pool.query(
-      `SELECT u.is_private,
-              ($1::int IS NOT NULL AND $1::int = u.id) AS is_self,
-              ($1::int IS NOT NULL AND EXISTS(
-                 SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=u.id)) AS follows
-       FROM users u WHERE u.id=$2`, [viewerId || null, ownerId]);
-    const r = rows[0];
-    if (!r) return false;
-    if (r.is_private !== true) return true;
-    return !!r.is_self || !!r.follows;
-  }
-  async function canViewUsers(viewerId, ownerIds) {
-    if (!viewerId) return false;
-    for (const id of new Set(ownerIds)) {
-      if (!(await canViewUser(viewerId, id))) return false;
-    }
-    return true;
-  }
-  const MEDIA_URL_TTL = Math.min(Math.max(int(env.MEDIA_URL_TTL_SEC, 3600), 30), 86400);
-  const mediaSig = (name, viewerId, exp) =>
-    crypto.createHmac('sha256', JWT_SECRET).update(`media:${name}:${viewerId}:${exp}`).digest('base64url');
-  function signedMediaUrl(mediaPath, viewerId, ttl = MEDIA_URL_TTL) {
-    if (!mediaPath || !viewerId) return mediaPath;
-    const name = mediaPath.replace(/^\/media\//, '');
-    const exp = Math.floor(Date.now() / 1000) + ttl;
-    return `/media/${name}?v=${viewerId}&exp=${exp}&sig=${mediaSig(name, viewerId, exp)}`;
-  }
-  function verifyMediaSignature(name, query) {
-    const viewerId = int(query.v, -1);
-    const exp = int(query.exp, 0);
-    const sig = str(query.sig);
-    if (viewerId <= 0 || !exp || !sig || exp < Math.floor(Date.now() / 1000)) return null;
-    const expected = mediaSig(name, viewerId, exp);
-    const a = Buffer.from(sig), b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-    return viewerId;
-  }
-
-  async function readHead(filePath, n = 16) {
-    const fh = await fs.promises.open(filePath, 'r');
-    try {
-      const buf = Buffer.alloc(n);
-      const { bytesRead } = await fh.read(buf, 0, n, 0);
-      return buf.subarray(0, bytesRead);
-    } finally { await fh.close().catch(() => {}); }
-  }
   async function saveUploadedMedia(file, userId, { imagesOnly = false } = {}) {
-    if (!file || !file.path) throw new HttpError(400, 'media_required');
-    try {
-      const head = await readHead(file.path, 16);
-      const ct = detectMediaType(head);
-      if (!ct || (imagesOnly && !ct.startsWith('image/'))) throw new HttpError(415, 'unsupported_media_type');
-      const name = newMediaName();
-      await storage.saveFile(name, file.path, ct, userId);
-      return { name, contentType: ct, path: '/media/' + name, ext: EXT_BY_MIME[ct] || 'bin' };
-    } finally {
-      await fs.promises.unlink(file.path).catch(() => {});
-    }
+    if (!file || !file.buffer) throw new HttpError(400, 'media_required');
+    const ct = detectMediaType(file.buffer);
+    if (!ct || (imagesOnly && !ct.startsWith('image/'))) throw new HttpError(415, 'unsupported_media_type');
+    const name = newMediaName();
+    await storage.save(name, file.buffer, ct, userId);
+    return { name, contentType: ct, path: '/media/' + name, ext: EXT_BY_MIME[ct] || 'bin' };
   }
   const cleanOriginal = s => str(s).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200);
 
   // ---- health ----
   app.get('/health', ah(async (req, res) => {
-    try { await pool.query('select 1'); res.json({ ok: true, service: 'wisal-backend' }); }
+    try { await pool.query('select 1'); res.json({ ok: true, service: 'socia-backend' }); }
     catch { res.status(500).json({ ok: false }); }
   }));
 
@@ -323,16 +304,20 @@ async function createApp(env = process.env) {
     const username = str(b.username).trim();
     const password = str(b.password);
     const display_name = str(b.display_name).trim().slice(0, 60) || username;
-    if (!isValidUsername(username)) return res.status(400).json({ error: 'invalid username' });
+    if (!USERNAME_RE.test(username)) return res.status(400).json({ error: 'invalid username' });
     if (password.length < 6 || password.length > 72) return res.status(400).json({ error: 'username/password required' });
-    // Case-insensitive duplicate check works even before the unique lower(username) index exists.
-    const taken = await pool.query('SELECT 1 FROM users WHERE lower(username)=lower($1) LIMIT 1', [username]);
-    if (taken.rows[0]) return res.status(409).json({ error: 'username taken' });
+    const unameCheck = modEngine.checkUsername(username);
+    if (!unameCheck.ok) return res.status(400).json({ error: 'username_blocked', reason: unameCheck.reason, reasons: ['username_blocked'] });
+    if (modEngine.evaluateText(display_name, { context: 'profile' }).decision !== 'accepted' && display_name !== username) {
+      return res.status(422).json({ error: 'moderation_needs_edit', decision: 'needs_edit', reasons: ['profile_abuse'], reasons_detail: reasonDetails(['profile_abuse']) });
+    }
+    const settings = await loadSettings(pool);
+    if (!settings.registration_open) return res.status(403).json({ error: 'registration_closed' });
     const hash = await bcrypt.hash(password, 12);
     try {
       const { rows } = await pool.query(
-        'INSERT INTO users(username,display_name,password_hash) VALUES($1,$2,$3) RETURNING *',
-        [username, display_name, hash]);
+        'INSERT INTO users(username,display_name,password_hash,is_private) VALUES($1,$2,$3,$4) RETURNING *',
+        [username, display_name, hash, !!settings.default_is_private]);
       res.json({ token: sign(rows[0]), user: pub(rows[0]) });
     } catch (e) {
       if (e.code === '23505') return res.status(409).json({ error: 'username taken' });
@@ -340,26 +325,20 @@ async function createApp(env = process.env) {
     }
   }));
 
-  const DUMMY_HASH = bcrypt.hashSync('wisal-dummy-password', 10);
+  const DUMMY_HASH = bcrypt.hashSync('socia-dummy-password', 10);
   app.post('/api/auth/login', loginLimiter, ah(async (req, res) => {
     const b = req.body || {};
     const username = str(b.username).trim();
     const password = str(b.password);
-    if (!username || !password) return res.status(401).json({ error: 'invalid login' });
-    // Case-insensitive lookup so existing accounts keep working regardless of how the
-    // name is typed; an exact match wins if legacy duplicate casings exist.
-    const { rows } = await pool.query(
-      `SELECT * FROM users WHERE username=$1 OR lower(username)=lower($1)
-       ORDER BY (username=$1) DESC, id ASC LIMIT 1`, [username]);
+    // The founder account is a normal password-protected account now; only its casing is normalized.
+    const uname = /^wasal01$/i.test(username) ? 'wasal01' : username;
+    const { rows } = await pool.query('SELECT * FROM users WHERE username=$1', [uname]);
     const ok = await bcrypt.compare(password, rows[0] ? rows[0].password_hash : DUMMY_HASH);
     if (!rows[0] || !ok) return res.status(401).json({ error: 'invalid login' });
+    if (rows[0].moderation_status && rows[0].moderation_status !== 'active') {
+      return res.status(403).json({ error: rows[0].moderation_status === 'banned' ? 'account_banned' : 'account_disabled' });
+    }
     res.json({ token: sign(rows[0]), user: pub(rows[0]) });
-  }));
-
-  // Logout invalidates every token issued for this account (all devices).
-  app.post('/api/auth/logout', auth, ah(async (req, res) => {
-    await pool.query('UPDATE users SET token_version=token_version+1 WHERE id=$1', [req.user.id]);
-    res.json({ ok: true });
   }));
   // NOTE: the legacy password-less /api/auth/founder endpoint was removed on purpose (security fix).
 
@@ -385,6 +364,14 @@ async function createApp(env = process.env) {
       else if (typeof b.avatar_url === 'string' && AVATAR_RE.test(b.avatar_url)) avatar_url = b.avatar_url;
       else return res.status(400).json({ error: 'invalid avatar_url' });
     }
+    const profileText = [display_name || '', bio || ''].filter(Boolean).join('\n');
+    if (profileText.trim()) {
+      const pres = await moderation.evaluate({ text: profileText, context: 'profile' });
+      if (pres.decision !== 'accepted') {
+        const pitem = await moderation.recordItem({ contentType: 'profile', userId: req.user.id, username: req.user.username, text: profileText, payload: { display_name, bio }, result: pres, status: moderation.statusOf(pres.decision) });
+        return res.status(422).json(blockedBody(pres, { item_id: pitem.id, appealable: pres.decision === 'rejected' || pres.decision === 'needs_edit' }));
+      }
+    }
     const { rows } = await pool.query(
       `UPDATE users SET display_name=COALESCE($2,display_name), bio=COALESCE($3,bio), avatar_url=COALESCE($4,avatar_url)
        WHERE id=$1 RETURNING *`, [req.user.id, display_name, bio, avatar_url]);
@@ -392,14 +379,24 @@ async function createApp(env = process.env) {
     res.json(pub(rows[0]));
   }));
 
-  app.post('/api/me/avatar', auth, writeLimiter, upload.single('media'), ah(async (req, res) => {
+  app.post('/api/me/avatar', auth, featureGate, writeLimiter, upload.single('media'), ah(async (req, res) => {
+    if (!req.file || !req.file.buffer) throw new HttpError(400, 'media_required');
+    const ct = detectMediaType(req.file.buffer);
+    if (!ct || !ct.startsWith('image/')) throw new HttpError(415, 'unsupported_media_type');
+    const mres = await moderation.evaluate({ text: '', context: 'profile', media: { buffer: req.file.buffer, contentType: ct } });
+    if (mres.decision === 'rejected' || (mres.vision && mres.vision.scanned && mres.vision.flagged)) {
+      const item = await moderation.recordItem({ contentType: 'profile', userId: req.user.id, username: req.user.username, mediaType: ct, result: mres, status: 'rejected' });
+      return res.status(422).json(blockedBody({ ...mres, decision: 'rejected' }, { item_id: item.id, appealable: true }));
+    }
     const media = await saveUploadedMedia(req.file, req.user.id, { imagesOnly: true });
     const { rows } = await pool.query('UPDATE users SET avatar_url=$2 WHERE id=$1 RETURNING *', [req.user.id, media.path]);
     res.json(pub(rows[0]));
   }));
 
   app.get('/api/me/saves', auth, ah(async (req, res) => {
-    const { rows } = await pool.query('SELECT post_id FROM saves WHERE user_id=$1', [req.user.id]);
+    const { rows } = await pool.query(
+      `SELECT s.post_id FROM saves s JOIN posts p ON p.id=s.post_id
+       WHERE s.user_id=$1 AND p.moderation_status='approved'`, [req.user.id]);
     res.json(rows.map(r => r.post_id));
   }));
 
@@ -409,83 +406,77 @@ async function createApp(env = process.env) {
     res.json(pub(rows[0]));
   }));
 
-  // Change password: requires the current password, and invalidates all existing sessions.
-  app.post('/api/me/password', auth, writeLimiter, ah(async (req, res) => {
-    const b = req.body || {};
-    const current = str(b.current_password);
-    const next = str(b.new_password);
-    if (!current) return res.status(400).json({ error: 'current_password_required' });
-    if (next.length < 6 || next.length > 72) return res.status(400).json({ error: 'invalid_password' });
-    const { rows } = await pool.query('SELECT id, password_hash FROM users WHERE id=$1', [req.user.id]);
-    if (!rows[0] || !(await bcrypt.compare(current, rows[0].password_hash))) {
-      return res.status(401).json({ error: 'wrong_password' });
-    }
+  // Change password: requires the current password, and revokes every other session (token_version bump).
+  // The caller receives a fresh token so the current device stays signed in.
+  app.patch('/api/me/password', auth, writeLimiter, ah(async (req, res) => {
+    const cur = str((req.body || {}).current_password), next = str((req.body || {}).new_password);
+    if (!cur || next.length < 8 || next.length > 72) return res.status(400).json({ error: 'invalid password' });
+    const { rows } = await pool.query('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
+    if (!rows[0] || !(await bcrypt.compare(cur, rows[0].password_hash))) return res.status(403).json({ error: 'invalid_password' });
     const hash = await bcrypt.hash(next, 12);
-    const upd = await pool.query(
-      'UPDATE users SET password_hash=$2, token_version=token_version+1 WHERE id=$1 RETURNING *',
-      [req.user.id, hash]);
-    res.json({ token: sign(upd.rows[0]), user: pub(upd.rows[0]) });
+    const upd = await pool.query('UPDATE users SET password_hash=$2, token_version=token_version+1 WHERE id=$1 RETURNING *', [req.user.id, hash]);
+    res.json({ ok: true, token: sign(upd.rows[0]) });
   }));
 
-  // Pending follow requests for the signed-in user's private account.
-  app.get('/api/me/follow-requests', auth, ah(async (req, res) => {
-    const { rows } = await pool.query(
-      `SELECT r.requester_id AS id, u.username, u.display_name, u.avatar_url, r.created_at
-       FROM follow_requests r JOIN users u ON u.id=r.requester_id
-       WHERE r.target_id=$1 ORDER BY r.created_at DESC LIMIT 100`, [req.user.id]);
-    res.json(rows);
+  // Self-service account deletion: password confirmation required. Removes the account, its posts, stories,
+  // comments, likes, saves, follows, blocks, notifications, private messages and uploaded media.
+  // Moderation records are kept for safety/audit but are detached from the account (user_id -> NULL).
+  app.delete('/api/me', auth, writeLimiter, ah(async (req, res) => {
+    const password = str((req.body || {}).password);
+    if (!password) return res.status(400).json({ error: 'password_required' });
+    const u = (await pool.query('SELECT id, username, password_hash FROM users WHERE id=$1', [req.user.id])).rows[0];
+    if (!u) return res.status(401).json({ error: 'unauthorized' });
+    if (!(await bcrypt.compare(password, u.password_hash))) return res.status(403).json({ error: 'invalid_password' });
+    const media = (await pool.query(
+      `SELECT media_path AS p FROM posts WHERE user_id=$1 AND media_path IS NOT NULL
+       UNION SELECT avatar_url FROM users WHERE id=$1 AND avatar_url IS NOT NULL
+       UNION SELECT media_path FROM stories WHERE user_id=$1 AND media_path IS NOT NULL`, [u.id]))
+      .rows.map(r => String(r.p || '').replace(/^\/media\//, '')).filter(Boolean);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM stories WHERE user_id=$1', [u.id]);
+      await client.query('DELETE FROM messages WHERE from_id=$1 OR to_id=$1', [u.id]);
+      await client.query('DELETE FROM user_blocks WHERE blocker_id=$1 OR blocked_id=$1', [u.id]);
+      await client.query("DELETE FROM follows WHERE follower_id=$1 OR following_id=$1", [u.id]);
+      await client.query('DELETE FROM reports WHERE reporter_id=$1', [u.id]);
+      await client.query('DELETE FROM saves WHERE user_id=$1', [u.id]);
+      await client.query('DELETE FROM likes WHERE user_id=$1', [u.id]);
+      await client.query('DELETE FROM users WHERE id=$1', [u.id]);
+      if (media.length) {
+        await client.query(
+          `DELETE FROM media_files WHERE name = ANY($1::text[])
+             AND NOT EXISTS(SELECT 1 FROM posts p WHERE p.media_path = '/media/' || media_files.name)
+             AND NOT EXISTS(SELECT 1 FROM stories st WHERE st.media_path = '/media/' || media_files.name)`, [media]);
+      }
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+    res.json({ deleted: true });
   }));
-
-  async function decideFollowRequest(req, res, accept) {
-    const requester = int(req.params.id, -1);
-    if (requester <= 0) return res.status(404).json({ error: 'not_found' });
-    const del = await pool.query(
-      'DELETE FROM follow_requests WHERE requester_id=$1 AND target_id=$2 RETURNING requester_id',
-      [requester, req.user.id]);
-    if (!del.rows[0]) return res.status(404).json({ error: 'not_found' });
-    await pool.query(
-      "DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type='follow_request'",
-      [req.user.id, requester]);
-    if (accept) {
-      const ins = await pool.query(
-        'INSERT INTO follows(follower_id,following_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING following_id',
-        [requester, req.user.id]);
-      if (ins.rowCount) await notify(requester, req.user.id, 'follow_accept');
-      return res.json({ following: true, accepted: true });
-    }
-    res.json({ following: false, accepted: false });
-  }
-  app.post('/api/me/follow-requests/:id/accept', auth, writeLimiter, ah((req, res) => decideFollowRequest(req, res, true)));
-  app.post('/api/me/follow-requests/:id/reject', auth, writeLimiter, ah((req, res) => decideFollowRequest(req, res, false)));
 
   app.get('/api/users/:username', ah(async (req, res) => {
-    const { rows } = await pool.query(
-      `SELECT * FROM users WHERE username=$1 OR lower(username)=lower($1)
-       ORDER BY (username=$1) DESC, id ASC LIMIT 1`, [req.params.username]);
+    const { rows } = await pool.query("SELECT * FROM users WHERE username=$1 AND moderation_status='active'", [req.params.username]);
     if (!rows[0]) return res.status(404).json({ error: 'not_found' });
     const u = rows[0];
-    const viewer = await optionalUser(req);
-    const viewerId = viewer ? viewer.id : null;
-    const can_view = await canViewUser(viewerId, u.id);
-    const n = async q => +(await pool.query(q, [u.id])).rows[0].n;
-    let is_following = false, follow_requested = false;
-    if (viewerId && viewerId !== u.id) {
-      is_following = (await pool.query(
-        'SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2', [viewerId, u.id])).rowCount > 0;
-      if (!is_following && u.is_private === true) {
-        follow_requested = (await pool.query(
-          'SELECT 1 FROM follow_requests WHERE requester_id=$1 AND target_id=$2', [viewerId, u.id])).rowCount > 0;
-      }
-    }
+    const viewer = userFromReq(req);
+    const viewerId = viewer && viewer.id ? viewer.id : null;
+    // A block in either direction makes the profile invisible to the other side (no hint about which side blocked).
+    if (viewerId && await isBlockedBetween(viewerId, u.id)) return res.status(404).json({ error: 'not_found' });
+    const isFollowing = viewerId ? !!(await pool.query(
+      "SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='accepted'", [viewerId, u.id])).rows[0] : false;
+    const followPending = viewerId ? !!(await pool.query(
+      "SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='pending'", [viewerId, u.id])).rows[0] : false;
+    // Private accounts: only the owner and accepted followers may see their posts.
+    const locked = !!u.is_private && !(viewerId && (viewerId === u.id || isFollowing));
+    const n = async (q, params = [u.id]) => +(await pool.query(q, params)).rows[0].n;
     res.json({
       ...pub(u),
-      posts: can_view ? await n('SELECT count(*) n FROM posts WHERE user_id=$1') : 0,
-      followers: await n('SELECT count(*) n FROM follows WHERE following_id=$1'),
-      following: await n('SELECT count(*) n FROM follows WHERE follower_id=$1'),
-      can_view,
-      is_self: viewerId === u.id,
-      is_following,
-      follow_requested,
+      locked,
+      is_following: isFollowing,
+      follow_pending: followPending,
+      posts: locked ? 0 : await n("SELECT count(*) n FROM posts WHERE user_id=$1 AND moderation_status='approved'"),
+      followers: await n("SELECT count(*) n FROM follows WHERE following_id=$1 AND status='accepted'"),
+      following: await n("SELECT count(*) n FROM follows WHERE follower_id=$1 AND status='accepted'"),
     });
   }));
 
@@ -505,45 +496,26 @@ async function createApp(env = process.env) {
     if (!isValidMediaName(name)) return res.status(404).json({ error: 'not_found' });
     const meta = await mediaMeta(name);
     if (!meta || meta.size === null) return res.status(404).json({ error: 'not_found' });
-    // Media that belongs to a private account is only served to the owner or accepted
-    // followers. Access is re-checked on every request, so unfollowing revokes it at once.
-    const pathRef = '/media/' + name;
-    const ownersQ = await pool.query(
-      `SELECT DISTINCT media.user_id FROM (
-         SELECT user_id FROM posts WHERE media_path=$1
-         UNION ALL SELECT user_id FROM stories WHERE media_path=$1
-       ) media JOIN users u ON u.id=media.user_id WHERE u.is_private IS TRUE`, [pathRef]);
-    const restrictedOwners = ownersQ.rows.map(r => r.user_id);
-    const restricted = restrictedOwners.length > 0;
-    if (restricted) {
-      let viewerId = null;
-      const viewer = await optionalUser(req);
-      if (viewer) viewerId = viewer.id;
-      if (!viewerId) {
-        const signedViewer = verifyMediaSignature(name, req.query);
-        if (signedViewer) viewerId = signedViewer;
-      }
-      const allowed = viewerId ? await canViewUsers(viewerId, restrictedOwners) : false;
-      if (!allowed) return res.status(404).json({ error: 'not_found' });
-    }
     res.set('Content-Type', meta.contentType);
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Security-Policy', "default-src 'none'");
     res.set('Cross-Origin-Resource-Policy', 'same-origin');
-    res.set('Cache-Control', restricted ? 'private, no-store' : 'public, max-age=31536000, immutable');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
     res.set('Accept-Ranges', 'bytes');
     const range = parseRange(req.headers.range, meta.size);
     if (range === 'invalid') { res.set('Content-Range', `bytes */${meta.size}`); return res.status(416).end(); }
-    const start = range ? range.start : 0;
-    const end = range ? range.end : meta.size - 1;
     if (range) {
+      const buf = await storage.readRange(name, range.start, range.end);
+      if (!buf) return res.status(404).json({ error: 'not_found' });
       res.status(206);
-      res.set('Content-Range', `bytes ${start}-${end}/${meta.size}`);
+      res.set('Content-Range', `bytes ${range.start}-${range.end}/${meta.size}`);
+      res.set('Content-Length', String(buf.length));
+      return res.end(buf);
     }
-    res.set('Content-Length', String(end - start + 1));
-    if (req.method === 'HEAD') return res.end();
-    const ok = await streamMediaRange(res, storage, name, start, end);
-    if (!ok && !res.headersSent) return res.status(404).json({ error: 'not_found' });
+    const buf = await storage.readRange(name, 0, meta.size - 1);
+    if (!buf) return res.status(404).json({ error: 'not_found' });
+    res.set('Content-Length', String(buf.length));
+    res.end(buf);
   }));
 
   // ---- posts ----
@@ -551,70 +523,99 @@ async function createApp(env = process.env) {
     const kind = POST_KINDS.includes(req.query.kind) ? req.query.kind : null;
     const limit = Math.min(Math.max(int(req.query.limit, 30), 1), 100);
     const off = Math.max(int(req.query.offset, 0), 0);
-    const me = await optionalUser(req);
-    const meId = me ? me.id : null;
+    const me = userFromReq(req);
+    const meId = me && me.id ? me.id : null;
     const { rows } = await pool.query(
       `SELECT p.id,p.user_id,p.kind,p.caption,p.media_path,p.original_filename,p.duration_seconds,p.created_at,
-              u.username,u.display_name,u.avatar_url,u.is_private,
+              u.username,u.display_name,u.avatar_url,
               (SELECT count(*)::int FROM likes l WHERE l.post_id=p.id) AS likes,
-              (SELECT count(*)::int FROM comments c WHERE c.post_id=p.id) AS comments,
+              (SELECT count(*)::int FROM comments c WHERE c.post_id=p.id AND c.moderation_status='approved') AS comments,
               ($4::int IS NOT NULL AND EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=$4)) AS liked_by_me,
               ($4::int IS NOT NULL AND EXISTS(SELECT 1 FROM saves s WHERE s.post_id=p.id AND s.user_id=$4)) AS saved_by_me
        FROM posts p JOIN users u ON u.id=p.user_id
-       WHERE ($1::text IS NULL OR p.kind=$1)
-         AND (u.is_private IS NOT TRUE OR u.id=$4 OR EXISTS(
-              SELECT 1 FROM follows f WHERE f.follower_id=$4 AND f.following_id=u.id))
+       WHERE ($1::text IS NULL OR p.kind=$1) AND p.moderation_status='approved' AND u.moderation_status='active'
+         AND (NOT u.is_private OR ($4::int IS NOT NULL AND (u.id=$4 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$4 AND f.following_id=u.id AND f.status='accepted'))))
+         AND ($4::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$4 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$4)))
        ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [kind, limit, off, meId]);
-    res.json(rows.map(r => ({
-      ...r,
-      is_private: r.is_private === true,
-      media_path: r.is_private === true && r.media_path ? signedMediaUrl(r.media_path, meId) : r.media_path,
-    })));
+    res.json(rows);
   }));
 
-  app.post('/api/posts', auth, writeLimiter, upload.single('media'), ah(async (req, res) => {
+  app.post('/api/posts', auth, featureGate, writeLimiter, upload.single('media'), ah(async (req, res) => {
     const b = req.body || {};
     const caption = str(b.caption).slice(0, 2000);
     let id = str(b.id);
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) id = 'p' + Date.now() + Math.random().toString(36).slice(2, 6);
-    let kind, mediaPath = null, original = null;
+    let kind, original = null, mediaInput = null, detected = null;
     if (req.file) {
-      const media = await saveUploadedMedia(req.file, req.user.id);
-      mediaPath = media.path;
+      if (!req.file.buffer) throw new HttpError(400, 'media_required');
+      detected = detectMediaType(req.file.buffer);
+      if (!detected) throw new HttpError(415, 'unsupported_media_type');
+      mediaInput = { buffer: req.file.buffer, contentType: detected };
       original = cleanOriginal(req.file.originalname);
-      kind = media.contentType.startsWith('image/') ? 'photo' : (b.kind === 'reel' ? 'reel' : 'video');
+      kind = detected.startsWith('image/') ? 'photo' : (b.kind === 'reel' ? 'reel' : 'video');
     } else {
       if (!caption.trim()) return res.status(400).json({ error: 'caption or media required' });
       kind = 'text';
     }
+    // Pre-publication moderation: violating content is never stored or published.
+    const result = await moderation.evaluate({ text: caption, context: 'post', media: mediaInput });
+    const payload = { id, kind, caption, original_filename: original };
+    if (result.decision === 'rejected' || result.decision === 'needs_edit') {
+      const item = await moderation.recordItem({
+        contentType: 'post', userId: req.user.id, username: req.user.username, text: caption, payload,
+        mediaType: detected, result, source: 'auto', status: moderation.statusOf(result.decision), published: false,
+      });
+      if (result.decision === 'rejected') await moderation.autoSanction({ userId: req.user.id, item, result });
+      return res.status(422).json(blockedBody(result, { item_id: item.id, appealable: true }));
+    }
+    let mediaPath = null;
+    if (req.file) {
+      const media = await saveUploadedMedia(req.file, req.user.id);
+      mediaPath = media.path;
+    }
+    const status = result.decision === 'review' ? 'review' : 'approved';
     const { rows } = await pool.query(
-      `INSERT INTO posts(id,user_id,kind,caption,media_path,original_filename) VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [id, req.user.id, kind, caption, mediaPath, original]);
-    const out = { ...rows[0], username: req.user.username };
-    if (req.user.is_private && out.media_path) out.media_path = signedMediaUrl(out.media_path, req.user.id);
-    res.status(201).json(out);
+      `INSERT INTO posts(id,user_id,kind,caption,media_path,original_filename,moderation_status) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [id, req.user.id, kind, caption, mediaPath, original, status]);
+    const item = await moderation.recordItem({
+      contentType: 'post', contentId: rows[0].id, userId: req.user.id, username: req.user.username, text: caption, payload,
+      mediaPath, mediaType: detected, result, source: 'auto', status, published: status === 'approved',
+    });
+    if (status === 'review') {
+      return res.status(202).json({ ...rows[0], username: req.user.username, pending_review: true, item_id: item.id, moderation: moderationView(result) });
+    }
+    res.status(201).json({ ...rows[0], username: req.user.username, item_id: item.id });
   }));
 
-  const postOwner = async postId => {
+  // Visible post = approved, active author, and (for private authors) viewed by the owner or an accepted follower;
+  // blocked users never see or interact with each other's posts.
+  const postOwner = async (postId, viewerId = null) => {
     const { rows } = await pool.query(
-      `SELECT p.user_id, p.media_path, u.is_private FROM posts p JOIN users u ON u.id=p.user_id WHERE p.id=$1`,
-      [postId]);
+      `SELECT p.user_id, p.media_path FROM posts p JOIN users u ON u.id=p.user_id
+       WHERE p.id=$1 AND p.moderation_status='approved' AND u.moderation_status='active'
+         AND (NOT u.is_private OR ($2::int IS NOT NULL AND (u.id=$2 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$2 AND f.following_id=u.id AND f.status='accepted'))))
+         AND ($2::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$2 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$2)))`,
+      [postId, viewerId]);
     return rows[0] || null;
   };
-  const notify = (userId, actorId, type, postId = null) => {
-    if (!userId || userId === actorId) return Promise.resolve();
+  const notify = async (userId, actorId, type, postId = null) => {
+    if (!userId || userId === actorId) return;
+    const st = await loadSettings(pool);
+    if (!st.notifications_enabled) return;
+    const key = { like: 'notifications_likes', comment: 'notifications_comments', follow: 'notifications_follows', follow_request: 'notifications_follows', follow_accept: 'notifications_follows', message: 'notifications_messages' }[type];
+    if (key && st[key] === false) return;
     return pool.query('INSERT INTO notifications(user_id,actor_id,type,post_id) VALUES($1,$2,$3,$4)', [userId, actorId, type, postId]);
   };
 
   app.post('/api/posts/:id/like', auth, writeLimiter, ah(async (req, res) => {
-    const post = await postOwner(req.params.id);
-    if (!post || !(await canViewUser(req.user.id, post.user_id))) return res.status(404).json({ error: 'not_found' });
+    const post = await postOwner(req.params.id, req.user.id);
+    if (!post) return res.status(404).json({ error: 'not_found' });
     const r = await pool.query('INSERT INTO likes(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING post_id', [req.user.id, req.params.id]);
     if (r.rowCount) await notify(post.user_id, req.user.id, 'like', req.params.id);
     res.json({ liked: true });
   }));
   app.delete('/api/posts/:id/like', auth, writeLimiter, ah(async (req, res) => {
-    const post = await postOwner(req.params.id);
+    const post = await postOwner(req.params.id, req.user.id);
     await pool.query('DELETE FROM likes WHERE user_id=$1 AND post_id=$2', [req.user.id, req.params.id]);
     if (post) {
       await pool.query("DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type='like' AND post_id=$3",
@@ -624,8 +625,7 @@ async function createApp(env = process.env) {
   }));
 
   app.post('/api/posts/:id/save', auth, writeLimiter, ah(async (req, res) => {
-    const post = await postOwner(req.params.id);
-    if (!post || !(await canViewUser(req.user.id, post.user_id))) return res.status(404).json({ error: 'not_found' });
+    if (!(await postOwner(req.params.id, req.user.id))) return res.status(404).json({ error: 'not_found' });
     await pool.query('INSERT INTO saves(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [req.user.id, req.params.id]);
     res.json({ saved: true });
   }));
@@ -635,37 +635,69 @@ async function createApp(env = process.env) {
   }));
 
   app.get('/api/posts/:id/comments', ah(async (req, res) => {
-    const post = await postOwner(req.params.id);
-    if (!post) return res.status(404).json({ error: 'not_found' });
-    const viewer = await optionalUser(req);
-    if (!(await canViewUser(viewer ? viewer.id : null, post.user_id))) return res.status(404).json({ error: 'not_found' });
+    const viewer = userFromReq(req);
+    const viewerId = viewer && viewer.id ? viewer.id : null;
+    if (!(await postOwner(req.params.id, viewerId))) return res.status(404).json({ error: 'not_found' });
     const { rows } = await pool.query(
       `SELECT c.id,c.body,c.parent_id,c.created_at,c.user_id,u.username,u.display_name,u.avatar_url
-       FROM comments c JOIN users u ON u.id=c.user_id WHERE c.post_id=$1 ORDER BY c.created_at ASC LIMIT 200`,
-      [req.params.id]);
+       FROM comments c JOIN users u ON u.id=c.user_id
+       WHERE c.post_id=$1 AND c.moderation_status='approved' AND u.moderation_status='active'
+         AND ($2::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$2 AND b.blocked_id=c.user_id) OR (b.blocker_id=c.user_id AND b.blocked_id=$2)))
+       ORDER BY c.created_at ASC LIMIT 200`,
+      [req.params.id, viewerId]);
     res.json(rows);
   }));
-  app.post('/api/posts/:id/comments', auth, writeLimiter, ah(async (req, res) => {
+  app.post('/api/posts/:id/comments', auth, featureGate, writeLimiter, ah(async (req, res) => {
     const body = str((req.body || {}).body).trim();
     if (!body || body.length > 1000) return res.status(400).json({ error: 'invalid comment' });
-    const post = await postOwner(req.params.id);
-    if (!post || !(await canViewUser(req.user.id, post.user_id))) return res.status(404).json({ error: 'not_found' });
+    const post = await postOwner(req.params.id, req.user.id);
+    if (!post) return res.status(404).json({ error: 'not_found' });
     let parentId = null;
     if (req.body.parent_id !== undefined && req.body.parent_id !== null) {
       const pid = int(req.body.parent_id, -1);
-      const p = await pool.query('SELECT id FROM comments WHERE id=$1 AND post_id=$2', [pid, req.params.id]);
+      const p = await pool.query("SELECT id FROM comments WHERE id=$1 AND post_id=$2 AND moderation_status='approved'", [pid, req.params.id]);
       if (!p.rows[0]) return res.status(400).json({ error: 'invalid parent_id' });
       parentId = pid;
     }
+    const result = await moderation.evaluate({ text: body, context: 'comment' });
+    const payload = { post_id: req.params.id, body, parent_id: parentId };
+    if (result.decision === 'rejected' || result.decision === 'needs_edit') {
+      const item = await moderation.recordItem({
+        contentType: 'comment', parentId: req.params.id, userId: req.user.id, username: req.user.username,
+        text: body, payload, result, source: 'auto', status: moderation.statusOf(result.decision), published: false,
+      });
+      if (result.decision === 'rejected') await moderation.autoSanction({ userId: req.user.id, item, result });
+      return res.status(422).json(blockedBody(result, { item_id: item.id, appealable: true }));
+    }
+    const status = result.decision === 'review' ? 'review' : 'approved';
     const { rows } = await pool.query(
-      'INSERT INTO comments(user_id,post_id,body,parent_id) VALUES($1,$2,$3,$4) RETURNING *',
-      [req.user.id, req.params.id, body, parentId]);
+      'INSERT INTO comments(user_id,post_id,body,parent_id,moderation_status) VALUES($1,$2,$3,$4,$5) RETURNING *',
+      [req.user.id, req.params.id, body, parentId, status]);
+    const item = await moderation.recordItem({
+      contentType: 'comment', contentId: rows[0].id, parentId: req.params.id, userId: req.user.id, username: req.user.username,
+      text: body, payload, result, source: 'auto', status, published: status === 'approved',
+    });
+    if (status === 'review') {
+      return res.status(202).json({ ...rows[0], username: req.user.username, pending_review: true, item_id: item.id, moderation: moderationView(result) });
+    }
     await notify(post.user_id, req.user.id, 'comment', req.params.id);
-    res.status(201).json({ ...rows[0], username: req.user.username });
+    res.status(201).json({ ...rows[0], username: req.user.username, item_id: item.id });
   }));
 
   app.patch('/api/posts/:id', auth, ah(async (req, res) => {
     const caption = str((req.body || {}).caption).slice(0, 2000);
+    const own = await pool.query('SELECT id FROM posts WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    if (!own.rows[0]) return res.status(404).json({ error: 'not_found' });
+    const result = await moderation.evaluate({ text: caption, context: 'post' });
+    if (result.decision !== 'accepted') {
+      const item = await moderation.recordItem({
+        contentType: 'post', userId: req.user.id, username: req.user.username, text: caption,
+        payload: { post_id: req.params.id, edit: true }, result, source: 'auto',
+        status: moderation.statusOf(result.decision), published: false,
+      });
+      if (result.decision === 'rejected') await moderation.autoSanction({ userId: req.user.id, item, result });
+      return res.status(422).json(blockedBody(result, { item_id: item.id, appealable: true }));
+    }
     const { rows } = await pool.query(
       'UPDATE posts SET caption=$3 WHERE id=$1 AND user_id=$2 RETURNING *', [req.params.id, req.user.id, caption]);
     if (!rows[0]) return res.status(404).json({ error: 'not_found' });
@@ -684,26 +716,28 @@ async function createApp(env = process.env) {
     res.json({ deleted: true });
   }));
 
-  // ---- follows (public accounts follow immediately; private accounts require approval) ----
+  // ---- follows (private accounts require an accepted follow request) ----
   app.post('/api/users/:id/follow', auth, writeLimiter, ah(async (req, res) => {
     const target = int(req.params.id, -1);
     if (target <= 0) return res.status(404).json({ error: 'not_found' });
     if (target === req.user.id) return res.status(400).json({ error: 'cannot follow yourself' });
-    const t = await pool.query('SELECT id, is_private FROM users WHERE id=$1', [target]);
+    const t = await pool.query("SELECT id, is_private FROM users WHERE id=$1 AND moderation_status='active'", [target]);
     if (!t.rows[0]) return res.status(404).json({ error: 'not_found' });
-    if (t.rows[0].is_private === true) {
-      const existing = await pool.query(
-        'SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2', [req.user.id, target]);
-      if (existing.rows[0]) return res.json({ following: true, requested: false });
-      const r = await pool.query(
-        'INSERT INTO follow_requests(requester_id,target_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING requester_id',
+    if (await isBlockedBetween(req.user.id, target)) return res.status(403).json({ error: 'blocked' });
+    if (t.rows[0].is_private) {
+      await pool.query(
+        "INSERT INTO follows(follower_id,following_id,status) VALUES($1,$2,'pending') ON CONFLICT (follower_id,following_id) DO NOTHING",
         [req.user.id, target]);
-      if (r.rowCount) await notify(target, req.user.id, 'follow_request');
+      const cur = await pool.query('SELECT status FROM follows WHERE follower_id=$1 AND following_id=$2', [req.user.id, target]);
+      if (cur.rows[0] && cur.rows[0].status === 'accepted') return res.json({ following: true, requested: false });
+      const ex = await pool.query(
+        "SELECT 1 FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type='follow_request' LIMIT 1", [target, req.user.id]);
+      if (!ex.rows[0]) await notify(target, req.user.id, 'follow_request');
       return res.json({ following: false, requested: true });
     }
-    await pool.query('DELETE FROM follow_requests WHERE requester_id=$1 AND target_id=$2', [req.user.id, target]);
+    // Public account: any existing request is upgraded to an accepted follow.
     const r = await pool.query(
-      'INSERT INTO follows(follower_id,following_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING following_id',
+      "INSERT INTO follows(follower_id,following_id,status) VALUES($1,$2,'accepted') ON CONFLICT (follower_id,following_id) DO UPDATE SET status='accepted' WHERE follows.status<>'accepted' RETURNING following_id",
       [req.user.id, target]);
     if (r.rowCount) await notify(target, req.user.id, 'follow');
     res.json({ following: true, requested: false });
@@ -711,76 +745,129 @@ async function createApp(env = process.env) {
   app.delete('/api/users/:id/follow', auth, writeLimiter, ah(async (req, res) => {
     const target = int(req.params.id, -1);
     await pool.query('DELETE FROM follows WHERE follower_id=$1 AND following_id=$2', [req.user.id, target]);
-    await pool.query('DELETE FROM follow_requests WHERE requester_id=$1 AND target_id=$2', [req.user.id, target]);
-    await pool.query(
-      "DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type IN ('follow','follow_request')",
-      [target, req.user.id]);
-    res.json({ following: false, requested: false });
+    await pool.query("DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type IN ('follow','follow_request')", [target, req.user.id]);
+    res.json({ following: false });
+  }));
+  // The private account owner accepts or rejects a pending request (requester id = :id).
+  app.post('/api/users/:id/follow/accept', auth, writeLimiter, ah(async (req, res) => {
+    const requester = int(req.params.id, -1);
+    const r = await pool.query(
+      "UPDATE follows SET status='accepted' WHERE follower_id=$1 AND following_id=$2 AND status='pending' RETURNING follower_id", [requester, req.user.id]);
+    if (!r.rowCount) return res.status(404).json({ error: 'not_found' });
+    await pool.query("DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type='follow_request'", [req.user.id, requester]);
+    await notify(requester, req.user.id, 'follow_accept');
+    res.json({ accepted: true });
+  }));
+  app.post('/api/users/:id/follow/reject', auth, writeLimiter, ah(async (req, res) => {
+    const requester = int(req.params.id, -1);
+    await pool.query("DELETE FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='pending'", [requester, req.user.id]);
+    await pool.query("DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type='follow_request'", [req.user.id, requester]);
+    res.json({ rejected: true });
+  }));
+
+  // ---- blocking: hides profiles, posts, stories, comments and notifications between the two accounts,
+  //      removes follows in both directions and stops private messages in both directions. ----
+  app.get('/api/me/blocks', auth, ah(async (req, res) => {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.username, u.display_name, u.avatar_url, b.created_at
+       FROM user_blocks b JOIN users u ON u.id=b.blocked_id WHERE b.blocker_id=$1
+       ORDER BY b.created_at DESC LIMIT 200`, [req.user.id]);
+    res.json(rows);
+  }));
+  app.post('/api/users/:username/block', auth, writeLimiter, ah(async (req, res) => {
+    const { rows } = await pool.query("SELECT id FROM users WHERE username=$1 AND moderation_status='active'", [req.params.username]);
+    if (!rows[0]) return res.status(404).json({ error: 'not_found' });
+    const target = rows[0].id;
+    if (target === req.user.id) return res.status(400).json({ error: 'cannot_block_self' });
+    await pool.query('INSERT INTO user_blocks(blocker_id,blocked_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [req.user.id, target]);
+    await pool.query('DELETE FROM follows WHERE (follower_id=$1 AND following_id=$2) OR (follower_id=$2 AND following_id=$1)', [req.user.id, target]);
+    await pool.query("DELETE FROM notifications WHERE ((user_id=$1 AND actor_id=$2) OR (user_id=$2 AND actor_id=$1)) AND type IN ('follow','follow_request','follow_accept')", [req.user.id, target]);
+    res.json({ blocked: true });
+  }));
+  app.delete('/api/users/:username/block', auth, writeLimiter, ah(async (req, res) => {
+    const { rows } = await pool.query('SELECT id FROM users WHERE username=$1', [req.params.username]);
+    if (!rows[0]) return res.status(404).json({ error: 'not_found' });
+    await pool.query('DELETE FROM user_blocks WHERE blocker_id=$1 AND blocked_id=$2', [req.user.id, rows[0].id]);
+    res.json({ blocked: false });
   }));
 
   // ---- search ----
   app.get('/api/search', ah(async (req, res) => {
+    const viewer = userFromReq(req);
+    const viewerId = viewer && viewer.id ? viewer.id : null;
     const q = str(req.query.q).trim().slice(0, 50).replace(/[\\%_]/g, '\\$&');
-    const viewer = await optionalUser(req);
-    const viewerId = viewer ? viewer.id : null;
     const { rows } = await pool.query(
-      `SELECT u.id,u.username,u.display_name,u.avatar_url,u.is_founder,u.is_private,
-              ($2::int IS NOT NULL AND EXISTS(
-                 SELECT 1 FROM follows f WHERE f.follower_id=$2 AND f.following_id=u.id)) AS is_following,
-              ($2::int IS NOT NULL AND EXISTS(
-                 SELECT 1 FROM follow_requests r WHERE r.requester_id=$2 AND r.target_id=u.id)) AS follow_requested
-       FROM users u
-       WHERE u.username ILIKE $1 OR u.display_name ILIKE $1 ORDER BY u.id LIMIT 30`, ['%' + q + '%', viewerId]);
-    res.json(rows.map(r => ({ ...r, is_private: r.is_private === true })));
+      `SELECT id,username,display_name,avatar_url,is_founder,is_private FROM users
+       WHERE (username ILIKE $1 OR display_name ILIKE $1) AND moderation_status='active'
+         AND ($2::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$2 AND b.blocked_id=users.id) OR (b.blocker_id=users.id AND b.blocked_id=$2)))
+       ORDER BY id LIMIT 30`, ['%' + q + '%', viewerId]);
+    res.json(rows);
   }));
 
   // ---- notifications ----
   app.get('/api/notifications', auth, ah(async (req, res) => {
     const { rows } = await pool.query(
-      `SELECT n.id,n.type,n.post_id,n.is_read,n.created_at,
+      `SELECT n.id,n.type,n.post_id,n.actor_id,n.is_read,n.created_at,
               u.username AS actor_username, u.display_name AS actor_name, u.avatar_url
        FROM notifications n LEFT JOIN users u ON u.id=n.actor_id
-       WHERE n.user_id=$1 ORDER BY n.created_at DESC LIMIT 50`, [req.user.id]);
+       WHERE n.user_id=$1 AND (n.post_id IS NULL OR EXISTS(SELECT 1 FROM posts p WHERE p.id=n.post_id AND p.moderation_status='approved'))
+         AND (n.actor_id IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=n.actor_id) OR (b.blocker_id=n.actor_id AND b.blocked_id=$1)))
+       ORDER BY n.created_at DESC LIMIT 50`, [req.user.id]);
     res.json(rows);
   }));
 
   // ---- stories ----
   app.get('/api/stories', ah(async (req, res) => {
-    const me = await optionalUser(req);
-    const meId = me ? me.id : null;
+    const me = userFromReq(req);
+    const meId = me && me.id ? me.id : null;
     const { rows } = await pool.query(
       `SELECT s.id,s.user_id,s.media_path,s.content_type,s.created_at,
-              u.username,u.display_name,u.avatar_url,u.is_private,
+              u.username,u.display_name,u.avatar_url,
               (CASE WHEN $1::int IS NULL THEN FALSE ELSE EXISTS(
                  SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=$1) END) AS viewed_by_me,
               (SELECT count(*)::int FROM story_views v WHERE v.story_id=s.id) AS views
        FROM stories s JOIN users u ON u.id=s.user_id
-       WHERE s.created_at > now() - interval '24 hours'
-         AND (u.is_private IS NOT TRUE OR u.id=$1 OR EXISTS(
-              SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=u.id))
+       WHERE s.created_at > now() - interval '24 hours' AND s.moderation_status='approved' AND u.moderation_status='active'
+         AND (NOT u.is_private OR ($1::int IS NOT NULL AND (u.id=$1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=u.id AND f.status='accepted'))))
+         AND ($1::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1)))
        ORDER BY s.created_at DESC LIMIT 100`, [meId]);
-    res.json(rows.map(r => ({
-      ...r,
-      is_private: r.is_private === true,
-      media_path: r.is_private === true && r.media_path ? signedMediaUrl(r.media_path, meId) : r.media_path,
-    })));
+    res.json(rows);
   }));
-  app.post('/api/stories', auth, writeLimiter, upload.single('media'), ah(async (req, res) => {
-    const media = await saveUploadedMedia(req.file, req.user.id);
+  app.post('/api/stories', auth, featureGate, writeLimiter, upload.single('media'), ah(async (req, res) => {
+    if (!req.file || !req.file.buffer) throw new HttpError(400, 'media_required');
+    const ct = detectMediaType(req.file.buffer);
+    if (!ct) throw new HttpError(415, 'unsupported_media_type');
+    const result = await moderation.evaluate({ text: '', context: 'story', media: { buffer: req.file.buffer, contentType: ct } });
     const id = 's' + Date.now() + Math.random().toString(36).slice(2, 5);
+    const payload = { id, content_type: ct };
+    if (result.decision === 'rejected') {
+      const item = await moderation.recordItem({
+        contentType: 'story', userId: req.user.id, username: req.user.username, payload, mediaType: ct,
+        result, source: 'auto', status: 'rejected', published: false,
+      });
+      await moderation.autoSanction({ userId: req.user.id, item, result });
+      return res.status(422).json(blockedBody(result, { item_id: item.id, appealable: true }));
+    }
+    const media = await saveUploadedMedia(req.file, req.user.id);
+    const status = result.decision === 'review' ? 'review' : 'approved';
     const { rows } = await pool.query(
-      'INSERT INTO stories(id,user_id,media_path,content_type) VALUES($1,$2,$3,$4) RETURNING *',
-      [id, req.user.id, media.path, media.contentType]);
-    const out = { ...rows[0], username: req.user.username };
-    if (req.user.is_private && out.media_path) out.media_path = signedMediaUrl(out.media_path, req.user.id);
-    res.status(201).json(out);
+      'INSERT INTO stories(id,user_id,media_path,content_type,moderation_status) VALUES($1,$2,$3,$4,$5) RETURNING *',
+      [id, req.user.id, media.path, media.contentType, status]);
+    const item = await moderation.recordItem({
+      contentType: 'story', contentId: rows[0].id, userId: req.user.id, username: req.user.username, payload,
+      mediaPath: media.path, mediaType: ct, result, source: 'auto', status, published: status === 'approved',
+    });
+    if (status === 'review') return res.status(202).json({ ...rows[0], username: req.user.username, pending_review: true, item_id: item.id, moderation: moderationView(result) });
+    res.status(201).json({ ...rows[0], username: req.user.username, item_id: item.id });
   }));
   app.post('/api/stories/:id/view', auth, ah(async (req, res) => {
     const st = await pool.query(
-      "SELECT s.id, s.user_id FROM stories s WHERE s.id=$1 AND s.created_at > now() - interval '24 hours'", [req.params.id]);
-    if (!st.rows[0] || !(await canViewUser(req.user.id, st.rows[0].user_id))) {
-      return res.status(404).json({ error: 'not_found' });
-    }
+      `SELECT s.id FROM stories s JOIN users u ON u.id=s.user_id
+       WHERE s.id=$1 AND s.moderation_status='approved' AND u.moderation_status='active' AND s.created_at > now() - interval '24 hours'
+         AND (NOT u.is_private OR u.id=$2 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$2 AND f.following_id=u.id AND f.status='accepted'))
+         AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$2 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$2))`,
+      [req.params.id, req.user.id]);
+    if (!st.rows[0]) return res.status(404).json({ error: 'not_found' });
     await pool.query('INSERT INTO story_views(story_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [req.params.id, req.user.id]);
     const { rows } = await pool.query('SELECT count(*)::int AS views FROM story_views WHERE story_id=$1', [req.params.id]);
     res.json({ ok: true, views: rows[0].views });
@@ -791,6 +878,7 @@ async function createApp(env = process.env) {
     if (req.query.with !== undefined) {
       const other = int(req.query.with, -1);
       if (other <= 0) return res.status(400).json({ error: 'invalid with' });
+      if (await isBlockedBetween(req.user.id, other)) return res.status(403).json({ error: 'blocked' });
       const { rows } = await pool.query(
         `SELECT m.id,m.from_id,m.to_id,m.body,m.created_at,u.username
          FROM messages m JOIN users u ON u.id=m.from_id
@@ -816,17 +904,19 @@ async function createApp(env = process.env) {
        SELECT u.id,u.username,u.display_name,u.avatar_url,
               l.body AS last_body, l.created_at AS last_at, (l.from_id=$1) AS last_from_me
        FROM latest l JOIN users u ON u.id=l.other_id
+       WHERE NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=l.other_id) OR (b.blocker_id=l.other_id AND b.blocked_id=$1))
        ORDER BY l.created_at DESC LIMIT 100`, [req.user.id]);
     res.json(rows);
   }));
-  app.post('/api/messages', auth, writeLimiter, upload.none(), ah(async (req, res) => {
+  app.post('/api/messages', auth, featureGate, writeLimiter, upload.none(), ah(async (req, res) => {
     const b = req.body || {};
     const toId = int(b.to_id, -1);
     const body = str(b.body).trim();
     if (toId <= 0) return res.status(400).json({ error: 'invalid to_id' });
     if (!body || body.length > 2000) return res.status(400).json({ error: 'invalid message' });
-    const t = await pool.query('SELECT id FROM users WHERE id=$1', [toId]);
+    const t = await pool.query("SELECT id FROM users WHERE id=$1 AND moderation_status='active'", [toId]);
     if (!t.rows[0]) return res.status(404).json({ error: 'not_found' });
+    if (await isBlockedBetween(req.user.id, toId)) return res.status(403).json({ error: 'blocked' });
     const id = 'm' + Date.now() + Math.random().toString(36).slice(2, 5);
     const { rows } = await pool.query(
       'INSERT INTO messages(id,from_id,to_id,body) VALUES($1,$2,$3,$4) RETURNING *', [id, req.user.id, toId, body]);
@@ -834,8 +924,146 @@ async function createApp(env = process.env) {
     res.status(201).json(rows[0]);
   }));
 
+  // ---- reports (any signed-in user) ----
+  app.post('/api/reports', auth, writeLimiter, ah(async (req, res) => {
+    const b = req.body || {};
+    const type = ['post', 'comment', 'story', 'user', 'message'].includes(b.target_type) ? b.target_type : null;
+    const targetId = str(b.target_id).trim().slice(0, 80);
+    const reason = str(b.reason).trim().slice(0, 80);
+    const details = str(b.details).trim().slice(0, 500);
+    if (!type || !targetId || !reason) return res.status(400).json({ error: 'invalid_report' });
+    const checks = {
+      post: ['SELECT user_id FROM posts WHERE id=$1', targetId],
+      comment: ['SELECT user_id FROM comments WHERE id=$1', int(targetId, -1)],
+      story: ['SELECT user_id FROM stories WHERE id=$1', targetId],
+      user: ['SELECT id AS user_id FROM users WHERE id=$1', int(targetId, -1)],
+      message: ['SELECT from_id AS user_id FROM messages WHERE id=$1', targetId],
+    };
+    const c = checks[type];
+    const found = await pool.query(c[0], [c[1]]);
+    if (!found.rows[0]) return res.status(404).json({ error: 'not_found' });
+    const ins = await pool.query(
+      'INSERT INTO reports(reporter_id,target_type,target_id,reason,details) VALUES($1,$2,$3,$4,$5) RETURNING id',
+      [req.user.id, type, targetId, reason, details]);
+    // Reported content is snapshotted for human moderation. Private messages are ONLY examined here, on report.
+    try {
+      if (type === 'message') {
+        const m = (await pool.query('SELECT id, from_id, to_id, body FROM messages WHERE id=$1', [targetId])).rows[0];
+        if (m) {
+          const mres = await moderation.evaluate({ text: m.body, context: 'message' });
+          await moderation.recordItem({
+            contentType: 'message', contentId: m.id, parentId: String(ins.rows[0].id), userId: m.from_id,
+            text: m.body, payload: { report_id: ins.rows[0].id, target_type: 'message', target_id: m.id, reason, details, from_id: m.from_id, to_id: m.to_id },
+            result: mres, source: 'report', status: 'review', published: false,
+          });
+        }
+      } else {
+        let text = '';
+        if (type === 'post') text = (await pool.query('SELECT caption FROM posts WHERE id=$1', [targetId])).rows[0]?.caption || '';
+        if (type === 'comment') text = (await pool.query('SELECT body FROM comments WHERE id=$1', [int(targetId, -1)])).rows[0]?.body || '';
+        if (type === 'user') { const u = (await pool.query('SELECT display_name, bio FROM users WHERE id=$1', [int(targetId, -1)])).rows[0]; text = u ? [u.display_name, u.bio].filter(Boolean).join('\n') : ''; }
+        const rres = await moderation.evaluate({ text, context: type === 'user' ? 'profile' : type });
+        if (rres.decision !== 'accepted') {
+          const ct = type === 'user' ? 'profile' : type;
+          await moderation.recordItem({
+            contentType: ct, contentId: null, parentId: String(ins.rows[0].id), userId: found.rows[0].user_id || null,
+            text, payload: { report_id: ins.rows[0].id, target_type: type, target_id: targetId, reason, details },
+            result: rres, source: 'report', status: 'review', published: false,
+          });
+        }
+      }
+    } catch (e) { log.warn && log.warn('[moderation] report snapshot failed', e.message); }
+    res.status(201).json({ ok: true, id: ins.rows[0].id });
+  }));
+
+  // ---- community standards & user-facing moderation history / appeals ----
+  app.get('/api/community-standards', (req, res) => res.json(modEngine.buildStandards()));
+
+  app.get('/api/moderation/me', authSoft, ah(async (req, res) => {
+    const items = (await pool.query(
+      `SELECT m.id,m.content_type,m.content_id,m.status,m.decision,m.severity,m.categories,m.reasons,m.text_snapshot,
+              m.created_at,m.review_note,m.reviewed_at,m.appeal_status,
+              (SELECT row_to_json(a) FROM (
+                 SELECT id,status,message,resolution_note,created_at,resolved_at
+                 FROM moderation_appeals a WHERE a.item_id=m.id ORDER BY a.created_at DESC LIMIT 1) a) AS appeal
+       FROM moderation_items m
+       WHERE m.user_id=$1 AND (m.status IN ('rejected','needs_edit','review','removed')
+             OR m.appeal_status IS NOT NULL
+             OR (m.status='approved' AND m.reviewed_by IS NOT NULL))
+       ORDER BY m.created_at DESC LIMIT 100`, [req.user.id])).rows;
+    const sanctions = (await pool.query(
+      `SELECT id,type,categories,reason,item_id,source,starts_at,expires_at,is_active,lifted_at,needs_review,created_at
+       FROM user_sanctions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50`, [req.user.id])).rows;
+    res.json({
+      items: items.map(it => ({
+        id: it.id, content_type: it.content_type, content_id: it.content_id, status: it.status,
+        decision: it.decision, severity: it.severity, categories: it.categories,
+        reasons: it.reasons, reasons_detail: reasonDetails(it.reasons),
+        excerpt: String(it.text_snapshot || '').slice(0, 200), created_at: it.created_at,
+        review_note: it.review_note, reviewed_at: it.reviewed_at, appeal_status: it.appeal_status, appeal: it.appeal,
+        can_appeal: ['rejected', 'needs_edit', 'removed'].includes(it.status) && !(it.appeal && it.appeal.status === 'open'),
+      })),
+      sanctions,
+    });
+  }));
+
+  app.post('/api/moderation/appeals', authSoft, writeLimiter, ah(async (req, res) => {
+    const b = req.body || {};
+    const itemId = int(b.item_id, -1);
+    const message = str(b.message).trim().slice(0, 1000);
+    if (itemId <= 0) return res.status(400).json({ error: 'invalid_item' });
+    const item = (await pool.query('SELECT * FROM moderation_items WHERE id=$1 AND user_id=$2', [itemId, req.user.id])).rows[0];
+    if (!item) return res.status(404).json({ error: 'not_found' });
+    if (!['rejected', 'needs_edit', 'removed'].includes(item.status)) return res.status(400).json({ error: 'not_appealable' });
+    const open = await pool.query("SELECT 1 FROM moderation_appeals WHERE item_id=$1 AND status='open'", [itemId]);
+    if (open.rows[0]) return res.status(409).json({ error: 'appeal_pending' });
+    const ins = await pool.query(
+      "INSERT INTO moderation_appeals(item_id,user_id,message,status) VALUES($1,$2,$3,'open') RETURNING *",
+      [itemId, req.user.id, message]);
+    await pool.query("UPDATE moderation_items SET appeal_status='open', updated_at=now() WHERE id=$1", [itemId]);
+    res.status(201).json({ id: ins.rows[0].id, item_id: itemId, status: 'open', created_at: ins.rows[0].created_at });
+  }));
+
+  app.get('/api/moderation/appeals/:id', authSoft, ah(async (req, res) => {
+    const id = int(req.params.id, -1);
+    const r = (await pool.query(
+      `SELECT a.id,a.item_id,a.message,a.status,a.resolution_note,a.created_at,a.resolved_at,
+              m.content_type,m.status AS item_status,m.decision,m.severity,m.categories,m.reasons
+       FROM moderation_appeals a JOIN moderation_items m ON m.id=a.item_id
+       WHERE a.id=$1 AND a.user_id=$2`, [id, req.user.id])).rows[0];
+    if (!r) return res.status(404).json({ error: 'not_found' });
+    res.json({ ...r, reasons_detail: reasonDetails(r.reasons) });
+  }));
+
+  // ---- public config: feature flags (all locked until ECONOMY_ENABLED) + app defaults ----
+  app.get('/api/features', ah(async (req, res) => {
+    const master = env.ECONOMY_ENABLED === 'true';
+    const rows = (await pool.query('SELECT key, enabled FROM feature_flags')).rows;
+    const flags = {};
+    for (const r of rows) flags[r.key] = !!(master && r.enabled);
+    const plans = (await pool.query('SELECT code, name, tier, features, price_cents, currency, billing_period, is_active FROM plans ORDER BY id')).rows
+      .map(p => ({ code: p.code, name: p.name, tier: p.tier, features: p.features, coming_soon: !(master && p.is_active) }));
+    res.json({ economy: master, flags, plans, currency: null });
+  }));
+  app.get('/api/public-settings', ah(async (req, res) => {
+    const st = await loadSettings(pool);
+    res.json({ default_language: st.default_language, registration_open: st.registration_open });
+  }));
+
+  // ---- SOCIA ADMIN API (separate admin accounts; never accepts user JWTs) ----
+  app.use('/api/admin', admin.router);
+
   // ---- static frontend ----
-  app.use(express.static(PUBLIC_DIR, { etag: true, maxAge: 0 }));
+  app.use(express.static(PUBLIC_DIR, {
+    etag: true, maxAge: 0, redirect: false,
+    setHeaders(res, filePath) {
+      // Long-lived cache for versionless static art; everything else revalidates via ETag.
+      if (/[\\/]splash-[^\\/]+\.png$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+      else if (/[\\/](apple-touch-icon|favicon-32|icon-192|icon-512|icon-maskable-512)\.png$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=3600');
+      else if (/[\\/](logo|icon)\.svg$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=3600');
+      else res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
 
   // ---- 404 ----
   app.use((req, res) => {
@@ -846,9 +1074,9 @@ async function createApp(env = process.env) {
   // ---- central error handler: never leak stack traces or filesystem paths ----
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
-    removeTempUpload(req.file);
     if (res.headersSent) return res.end();
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.code });
+    if (err && err.status && err.status < 500 && typeof err.code === 'string' && /^[a-z0-9_]+$/.test(err.code)) return res.status(err.status).json({ error: err.code });
     if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: 'invalid_json' });
     if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'payload_too_large' });
     if (err && err.name === 'MulterError') {
@@ -860,14 +1088,14 @@ async function createApp(env = process.env) {
     res.status(500).json({ error: 'internal_error' });
   });
 
-  return { app, pool, storage, config: { maxUploadMB, maxUploadBytes, mediaTtlSec: MEDIA_URL_TTL, tmpUploadDir } };
+  return { app, pool, storage };
 }
 
 async function main() {
   const ctx = await createApp(process.env);
   const port = Number(process.env.PORT || 3000);
-  ctx.app.listen(port, () => console.log('Wisal backend on', port, '| storage:', ctx.storage.driver));
+  ctx.app.listen(port, () => console.log('Socia backend on', port, '| storage:', ctx.storage.driver));
 }
 if (require.main === module) main().catch(e => { console.error('fatal:', e.message); process.exit(1); });
 
-module.exports = { createApp, migrateLocalUploads, parseRange, resolveMaxUploadMB };
+module.exports = { createApp, migrateLocalUploads, parseRange };

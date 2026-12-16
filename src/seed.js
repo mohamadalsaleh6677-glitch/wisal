@@ -22,7 +22,7 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
     const hash = await bcrypt.hash(process.env.FOUNDER_PASSWORD, 12);
     const r = await pool.query(
       `INSERT INTO users(username,display_name,password_hash,is_founder,bio)
-       VALUES('wasal01','ابو تيم',$1,true,'مؤسس وصال') RETURNING id`, [hash]);
+       VALUES('wasal01','ابو تيم',$1,true,'مؤسس سوشيا') RETURNING id`, [hash]);
     uid = r.rows[0].id;
     console.log('founder account created');
   }
