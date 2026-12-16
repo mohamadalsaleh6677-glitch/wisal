@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+uploads/
+test-results/
+artifacts/
+*.log
+.DS_Store
