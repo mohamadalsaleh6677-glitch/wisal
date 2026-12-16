@@ -58,3 +58,32 @@ CREATE INDEX IF NOT EXISTS idx_messages_from ON messages(from_id, created_at DES
 CREATE INDEX IF NOT EXISTS idx_messages_to ON messages(to_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stories_created ON stories(created_at DESC);
+
+-- Session invalidation version (incremented on logout / password change).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 0;
+
+-- Follow requests for private accounts.
+CREATE TABLE IF NOT EXISTS follow_requests(
+ requester_id INT REFERENCES users(id) ON DELETE CASCADE,
+ target_id INT REFERENCES users(id) ON DELETE CASCADE,
+ created_at TIMESTAMPTZ DEFAULT now(),
+ PRIMARY KEY(requester_id,target_id), CHECK(requester_id<>target_id));
+CREATE INDEX IF NOT EXISTS idx_follow_requests_target ON follow_requests(target_id, created_at DESC);
+
+-- Case-insensitive unique usernames. Created only when existing data has no
+-- case-insensitive duplicates; existing usernames are NEVER renamed automatically.
+-- If duplicates exist this block only emits a notice; run `npm run check:usernames`.
+DO $$
+DECLARE dup_groups INT;
+BEGIN
+  IF to_regclass('users_username_lower_key') IS NULL THEN
+    SELECT count(*) INTO dup_groups FROM (
+      SELECT lower(username) FROM users GROUP BY lower(username) HAVING count(*)>1
+    ) d;
+    IF dup_groups = 0 THEN
+      EXECUTE 'CREATE UNIQUE INDEX users_username_lower_key ON users(lower(username))';
+    ELSE
+      RAISE NOTICE 'username case-insensitive duplicates found (% groups); unique index skipped, no usernames were changed', dup_groups;
+    END IF;
+  END IF;
+END $$;
