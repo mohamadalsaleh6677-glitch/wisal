@@ -631,8 +631,21 @@ function postHTML(p){
 function cmtCount(id){return SEED_CMTS.length+((state.comments[id]||[]).length)}
 var FEED=[];
 for(var f=0;f<21;f++)FEED.push({id:'p'+f,n:f,u:USERS[f%USERS.length].u,img:PHOTOS[f],src:CLIPS[f],cap:cap(f),time:['قبل ٢٠ دقيقة','قبل ساعة','قبل ساعتين','قبل ٣ ساعات','قبل ٥ ساعات'][f%5]});
+var REAL_POSTS=[],seenPostIds={};
+function loadRealPosts(){
+ fetch('/api/posts?limit=100').then(function(r){return r.json()}).then(function(ps){
+  var fresh=ps.filter(function(p){return !/^(v|ph)\d+$/.test(p.id)});
+  var newOnes=fresh.filter(function(p){return !seenPostIds[p.id]});
+  fresh.forEach(function(p){seenPostIds[p.id]=1});
+  REAL_POSTS=fresh.map(function(p,i){return{id:p.id,n:i,u:p.username||'وصال',
+   img:p.kind==='photo'?p.media_path:null,src:p.kind!=='photo'?p.media_path:null,
+   cap:p.caption||'',time:timeAgo(p.created_at)}});
+  if(newOnes.length&&REAL_POSTS.length>newOnes.length)toast('في منشورات جديدة ✨');
+  renderFeed();
+ }).catch(function(){});}
+setInterval(loadRealPosts,30000);
 function renderFeed(){
-  $('#feed').innerHTML=state.myPosts.map(postHTML).join('')+FEED.map(postHTML).join('');
+  $('#feed').innerHTML=REAL_POSTS.map(postHTML).join('')+state.myPosts.map(postHTML).join('')+FEED.map(postHTML).join('');
   watchLazy($('#feed'));bindPosts($('#feed'));feedPlayIO();
 }
 function bindPosts(root){
@@ -1103,8 +1116,8 @@ fetch('/api/posts?limit=200').then(function(r){return r.json()}).then(function(p
  ps.forEach(function(p){var m=/^v(\d+)$/.exec(p.id);if(m)CLIPS[+m[1]-1]=p.media_path;
   var q=/^ph(\d+)$/.exec(p.id);if(q)PHOTOS[+q[1]-1]=p.media_path;});
  FEED.forEach(function(p,f){p.img=PHOTOS[f];p.src=CLIPS[f]});
- loadStories();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();
-}).catch(function(){loadStories();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();});
+ loadStories();loadRealPosts();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();
+}).catch(function(){loadStories();loadRealPosts();renderFeed();renderExplore('');renderProfGrid();renderMsgs();renderNotifs();});
 </script>
 </body>
 </html>
