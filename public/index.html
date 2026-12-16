@@ -602,7 +602,12 @@ $('#sPrev').onclick=function(){nextStory(-1)};
 $('#sLike').innerHTML=IC.heart;
 $('#sSend').innerHTML=IC.share;
 $('#sLike').onclick=function(){this.classList.toggle('liked');if(this.classList.contains('liked'))toast('أعجبتك القصة ❤️')};
-function sendStoryReply(){var i=$('#sReplyIn');if(!i.value.trim())return;i.value='';toast('انرسل ردك');nextStory(1)}
+function sendStoryReply(){var i=$('#sReplyIn'),t=i.value.trim();if(!t)return;
+ var st=REAL_STORIES[sPos];
+ if(st&&USER_IDS[st.username]){var fd=new FormData();fd.append('to_id',USER_IDS[st.username]);
+  fd.append('body','رد على ستوريك: '+t);
+  fetch('/api/messages',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd}).catch(function(){});}
+ i.value='';toast('انرسل ردك ✔');nextStory(1)}
 $('#sSend').onclick=sendStoryReply;
 $('#sReplyIn').addEventListener('keydown',function(e){if(e.key==='Enter')sendStoryReply()});
 $('#sReplyIn').addEventListener('focus',function(){clearInterval(sTimer)});
