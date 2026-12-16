@@ -1,0 +1,53 @@
+# ============================================================================
+# SOCIA — Blueprint البيئة التجريبية (Staging / Demo) على Render
+# ----------------------------------------------------------------------------
+# • ملف منفصل تمامًا عن render.yaml (الإنتاج). لا يُعدّل render.yaml ولا الخدمة
+#   الحالية wisal-api ولا قاعدة wisal-db.
+# • عند إنشاء Blueprint جديد في لوحة Render اختَر:
+#       Branch: develop
+#       Blueprint Path: render.staging.yaml
+#   حينها ينشئ Render الخدمة الجديدة socia-staging-api فقط.
+# • كل الموارد هنا على الخطة المجانية free — لا توجد أي موارد مدفوعة.
+# • ECONOMY_ENABLED=false يُبقي جميع الميزات المالية (المحفظة، الهدايا،
+#   الترويج، الاشتراكات) مغلقة.
+#
+# ملاحظة قاعدة البيانات:
+#   Render يسمح بقاعدة Postgres مجانية واحدة فقط لكل Workspace، وقاعدة الإنتاج
+#   الحالية (wisal-db) على الخطة المجانية. لذلك لا نعرّف قاعدة بيانات هنا كي
+#   لا نلمس الإنتاج ولا نضطر إلى خطة مدفوعة؛ بدلًا من ذلك يُقرأ DATABASE_URL
+#   كقيمة تُكتب في لوحة Render فقط أثناء إنشاء الـBlueprint، وتشير إلى قاعدة
+#   تجريبية منفصلة مجانية (مثل Neon).
+#
+# المصادقة الثنائية للمالك:
+#   ADMIN_OWNER_USERNAME و ADMIN_OWNER_PASSWORD تُكتبان في لوحة Render فقط.
+#   المصادقة الثنائية (TOTP) تُفعَّل من داخل لوحة SOCIA ADMIN (زر الأمان)
+#   بعد أول دخول؛ السر يُولَّد داخل الخادم ولا يُكتب في أي ملف.
+# ============================================================================
+
+services:
+  - type: web
+    name: socia-staging-api          # اسم الخدمة الجديدة (منفصل عن wisal-api)
+    runtime: docker                  # يستخدم Dockerfile الموجود في المشروع
+    plan: free                       # خطة مجانية فقط
+    branch: develop                  # ينشر من فرع develop فقط، وليس من main
+    region: oregon                   # المنطقة الافتراضية
+    healthCheckPath: /health         # Render ينتظر نجاح فحص الصحة قبل إعلان النشر
+    autoDeployTrigger: commit        # إعادة نشر تلقائية عند كل تحديث على develop
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"                   # Render بروكسي عكسي واحد أمام التطبيق
+      - key: STORAGE_DRIVER
+        value: db                    # الوسائط تُخزَّن في القاعدة (لا قرص دائم في الخطة المجانية)
+      - key: ECONOMY_ENABLED
+        value: "false"               # إبقاء جميع الميزات المالية مغلقة
+      - key: JWT_SECRET
+        generateValue: true          # سر عشوائي يُولَّد داخل Render ولا يظهر في الملف
+      # القيم التالية تُطلب عند إنشاء الـBlueprint وتُحفظ في لوحة Render فقط:
+      - key: DATABASE_URL
+        sync: false                  # رابط اتصال قاعدة البيانات التجريبية المنفصلة
+      - key: ADMIN_OWNER_USERNAME
+        sync: false                  # اسم مستخدم مالك لوحة SOCIA ADMIN
+      - key: ADMIN_OWNER_PASSWORD
+        sync: false                  # كلمة مرور قوية (10 أحرف على الأقل)
