@@ -374,7 +374,7 @@ img,video{display:block}
 <div class="overlay" id="ov-chat" style="z-index:65"><div class="ovinner">
   <div class="ovhead"><button class="back" data-close aria-label="رجوع"></button>
     <span class="av" id="chatAv" style="width:38px;height:38px;font-size:15px"></span>
-    <h2 id="chatName" style="font-size:16px"></h2></div>
+    <h2 id="chatName" style="font-size:16px"></h2><button id="callBtn" style="margin-inline-start:auto;background:none;border:0;color:#fff;font-size:22px" aria-label="مكالمة فيديو">📹</button></div>
   <div class="chatlog" id="chatLog"></div>
   <div class="chatbar"><input id="chatIn" placeholder="اكتب رسالة…"><button class="send" id="chatSend">إرسال</button></div>
 </div></div>
@@ -950,6 +950,22 @@ function sendChat(){
     renderMsgs();
   },1400);
 }
+$('#callBtn').onclick=function(){
+ var sheet=document.createElement('div');
+ sheet.style.cssText='position:fixed;inset:0;z-index:99;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff';
+ sheet.innerHTML='<video id="callVid" autoplay playsinline muted style="width:100%;height:75%;object-fit:cover"></video>'
+ +'<b style="margin:14px">مكالمة فيديو مع '+esc(curThread?curThread.u:'')+'</b>'
+ +'<button id="callEnd" style="padding:14px 34px;border:0;border-radius:30px;background:#e91e63;color:#fff;font-weight:700">إنهاء المكالمة</button>';
+ document.body.appendChild(sheet);
+ var stream=null;
+ navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(function(st){
+  stream=st;sheet.querySelector('#callVid').srcObject=st;
+  if(curThread&&USER_IDS[curThread.u]){var fd=new FormData();fd.append('to_id',USER_IDS[curThread.u]);
+   fd.append('body','📹 مكالمة فيديو واردة من '+ME.u);
+   fetch('/api/messages',{method:'POST',headers:{Authorization:'Bearer '+localStorage.getItem('wisal_token')},body:fd}).catch(function(){});}
+ }).catch(function(){toast('اسمح بالكاميرا والمايك للمكالمة')});
+ sheet.querySelector('#callEnd').onclick=function(){
+  if(stream)stream.getTracks().forEach(function(t){t.stop()});sheet.remove();};};
 $('#chatSend').onclick=sendChat;
 $('#chatIn').addEventListener('keydown',function(e){if(e.key==='Enter')sendChat()});
 
