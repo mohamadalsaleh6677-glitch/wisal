@@ -16,10 +16,28 @@ const {
 } = require('./storage');
 const { createAdmin, loadSettings } = require('./admin');
 const { createModeration } = require('./moderation-service');
+const { createChatPrefs } = require('./chat-prefs');
+const { createImportHub } = require('./import-hub');
+const { createRealtime } = require('./realtime');
+const { createChatV2 } = require('./chat-v2');
+const http = require('http');
+const { createSelfHeal } = require('./selfheal');
+const crypto = require('crypto');
 const modEngine = require('./moderation');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const SCHEMA_SQL = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+// Build identity used to version static assets and the service worker. A deployment never mixes old and new
+// front-end files: HTML is network-first and every asset URL carries this value.
+function computeBuildVersion(env) {
+  const explicit = env.APP_VERSION || env.RENDER_GIT_COMMIT || env.GIT_COMMIT;
+  if (explicit) return String(explicit).trim().slice(0, 16).replace(/[^A-Za-z0-9_.-]/g, '') || 'dev';
+  const h = crypto.createHash('sha256');
+  for (const f of ['index.html', 'styles.css', 'i18n.js', 'app.js', 'sw.js', 'admin/index.html', 'admin/admin.css', 'admin/admin.js', 'admin/admin-i18n.js']) {
+    try { h.update(fs.readFileSync(path.join(PUBLIC_DIR, f))); } catch (e) { /* optional file */ }
+  }
+  return h.digest('hex').slice(0, 10);
+}
 
 const USERNAME_RE = /^[A-Za-z0-9_.\u0600-\u06FF ]{3,30}$/;
 const POST_KINDS = ['photo', 'video', 'reel', 'text'];
@@ -39,7 +57,7 @@ const normalizeUsername = v => str(v).normalize('NFKC')
   .replace(/[٠-٩۰-۹]/g, ch => String(USERNAME_DIGITS.indexOf(ch) % 10))
   .replace(USERNAME_INVISIBLE_RE, '')
   .trim();
-// SQL expression for the case-insensitive fallback; translate() also handles legacy rows that stored
+// SQL expression used for the case-insensitive fallback; translate() handles legacy rows that stored
 // Arabic-Indic/Persian digits before registration normalized them.
 const USERNAME_DIGITS_SQL = `translate(username, '${USERNAME_DIGITS}', '01234567890123456789')`;
 const USERNAME_CI_MATCH_SQL = `(lower(username)=$1 OR lower(${USERNAME_DIGITS_SQL})=$1)`;
@@ -97,7 +115,7 @@ async function createApp(env = process.env) {
   const uploadDir = path.resolve(env.UPLOAD_DIR || 'uploads');
   fs.mkdirSync(uploadDir, { recursive: true });
 
-  const pool = new Pool({ connectionString: env.DATABASE_URL });
+  const pool = new Pool({ connectionString: env.DATABASE_URL, max: Number(env.DB_POOL_MAX || 10), idleTimeoutMillis: Number(env.DB_IDLE_TIMEOUT_MS || 30000), connectionTimeoutMillis: Number(env.DB_CONNECT_TIMEOUT_MS || 5000) });
   pool.on('error', e => console.error('[db] idle client error', e.message));
   await pool.query(SCHEMA_SQL);
   const moderation = createModeration({ pool, env, log: console });
@@ -112,8 +130,20 @@ async function createApp(env = process.env) {
     limits: { fileSize: Number(env.MAX_UPLOAD_MB || 200) * 1024 * 1024, files: 1, fields: 10 },
   });
 
+  const APP_VERSION = computeBuildVersion(env);
+  const startedAt = Date.now();
+  const renderTemplate = rel => {
+    try { return fs.readFileSync(path.join(PUBLIC_DIR, rel), 'utf8').replace(/__ASSET_V__/g, APP_VERSION); }
+    catch (e) { return null; }
+  };
+  const HTML_TPL = { app: renderTemplate('index.html'), admin: renderTemplate('admin/index.html'), sw: renderTemplate('sw.js') };
+  // Self-healing & autonomous monitoring engine (metrics, incidents, guarded repairs, alerts).
+  const selfheal = createSelfHeal({ pool, env, log: console, version: APP_VERSION });
+
   const app = express();
   app.disable('x-powered-by');
+  app.locals.selfheal = selfheal;
+  app.use(selfheal.middleware());
   app.set('trust proxy', env.TRUST_PROXY === undefined ? 1 : Number(env.TRUST_PROXY));
 
   // ---- response compression (brotli/gzip, built-in zlib — no extra dependency) ----
@@ -303,12 +333,66 @@ async function createApp(env = process.env) {
     await storage.save(name, file.buffer, ct, userId);
     return { name, contentType: ct, path: '/media/' + name, ext: EXT_BY_MIME[ct] || 'bin' };
   }
+  const saveImage = async (file, userId, opts = {}) => {
+    if (opts.maxBytes && file && file.buffer && file.buffer.length > opts.maxBytes) throw new HttpError(413, 'file_too_large');
+    return saveUploadedMedia(file, userId, { imagesOnly: opts.imagesOnly !== false });
+  };
+  // Chat attachments: image / video / audio (incl. MediaRecorder webm) / generic file. Magic bytes decide the
+  // real type; generic files are stored as application/octet-stream so they can never run in the browser.
+  const CHAT_MEDIA_MAX = { image: 10 * 1024 * 1024, video: 50 * 1024 * 1024, audio: 15 * 1024 * 1024, file: 25 * 1024 * 1024 };
+  const saveChatMedia = async (file, userId, { kindHint = '', duration = 0, name = '' } = {}) => {
+    if (!file || !file.buffer) throw new HttpError(400, 'media_required');
+    const buf = file.buffer;
+    const det = detectMediaType(buf);
+    const declaredMime = String(file.mimetype || '').toLowerCase();
+    const hint = String(kindHint || '').toLowerCase();
+    let kind = null, mime = null;
+    if (det && det.startsWith('image/')) { kind = 'image'; mime = det; }
+    else if (det && det.startsWith('video/')) {
+      if (hint === 'audio' || /^audio\//.test(declaredMime)) {
+        kind = 'audio';
+        mime = /^audio\/(webm|ogg|mp4|mpeg)$/.test(declaredMime) ? declaredMime : 'audio/webm';
+      } else { kind = 'video'; mime = det; }
+    } else if (det && det.startsWith('audio/')) { kind = 'audio'; mime = det; }
+    else if (hint === 'audio' && /^audio\/(webm|ogg|mp4|mpeg|wav)$/.test(declaredMime) && declaredMime !== 'audio/mp4' ) { kind = 'audio'; mime = declaredMime; }
+    else {
+      if (hint === 'image' || hint === 'video' || hint === 'audio' || /^(image|audio)\//.test(declaredMime) || (hint !== 'file' && /^video\//.test(declaredMime))) throw new HttpError(415, 'unsupported_media_type');
+      kind = 'file'; mime = 'application/octet-stream';
+    }
+    if (buf.length > CHAT_MEDIA_MAX[kind]) throw new HttpError(413, 'file_too_large');
+    const clean = cleanOriginal(name || file.originalname || '').trim().slice(0, 180) || (kind + '.' + (EXT_BY_MIME[mime] || 'bin'));
+    const mediaName = newMediaName();
+    await storage.save(mediaName, buf, mime, userId);
+    return {
+      kind, media_path: '/media/' + mediaName, media_mime: mime, media_name: clean, media_size: buf.length,
+      duration_seconds: Math.max(0, Math.min(3600, Math.round(Number(duration) || 0))),
+    };
+  };
   const cleanOriginal = s => str(s).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200);
+  const maskMsg = r => {
+    if (!r || !r.deleted_at) return r;
+    return { ...r, body: '', media_path: null, media_mime: null, media_name: null, media_size: null, duration_seconds: null, kind: 'deleted' };
+  };
+
+  // ---- external monitor heartbeat (token-protected; independent 24/7 probe) ----
+  app.post('/api/external-monitor/heartbeat', async (req, res) => {
+    const engine = app.locals.selfheal;
+    if (!engine) return res.status(503).json({ ok: false, error: 'monitoring_unavailable' });
+    const token = req.get('x-monitor-token') || '';
+    try {
+      const out = await engine.ingestExternalHeartbeat(token, req.body || {});
+      if (!out.ok) return res.status(out.status || 403).json({ ok: false, error: out.error });
+      res.json({ ok: true, received_at: out.received_at });
+    } catch (e) { res.status(500).json({ ok: false, error: 'heartbeat_failed' }); }
+  });
 
   // ---- health ----
   app.get('/health', ah(async (req, res) => {
-    try { await pool.query('select 1'); res.json({ ok: true, service: 'socia-backend' }); }
-    catch { res.status(500).json({ ok: false }); }
+    try {
+      await pool.query('select 1');
+      res.set('Cache-Control', 'no-store');
+      res.json({ ok: true, service: 'socia-backend', version: APP_VERSION, uptime_s: Math.round((Date.now() - startedAt) / 1000) });
+    } catch { res.status(500).json({ ok: false }); }
   }));
 
   // ---- auth ----
@@ -370,7 +454,7 @@ async function createApp(env = process.env) {
     } else {
       await bcrypt.compare(password, DUMMY_HASH); // constant-ish timing for unknown usernames
     }
-    if (!user) return res.status(401).json({ error: 'invalid login' });
+    if (!user || user.is_system) return res.status(401).json({ error: 'invalid login' });
     if (user.moderation_status && user.moderation_status !== 'active') {
       return res.status(403).json({ error: user.moderation_status === 'banned' ? 'account_banned' : 'account_disabled' });
     }
@@ -515,6 +599,30 @@ async function createApp(env = process.env) {
       following: await n("SELECT count(*) n FROM follows WHERE follower_id=$1 AND status='accepted'"),
     });
   }));
+  // Followers / following lists (accepted follows only). Private accounts show the list only to the
+  // owner and accepted followers, mirroring the profile lock. Blocks hide people in both directions.
+  async function socialList(req, res, kind) {
+    const uname = str(req.params.username).trim();
+    const urow = (await pool.query("SELECT id, is_private FROM users WHERE username=$1 AND moderation_status='active'", [uname])).rows[0];
+    if (!urow) return res.status(404).json({ error: 'not_found' });
+    const viewer = userFromReq(req);
+    const viewerId = viewer && viewer.id ? viewer.id : null;
+    if (viewerId && await isBlockedBetween(viewerId, urow.id)) return res.status(404).json({ error: 'not_found' });
+    const accepted = viewerId && viewerId !== urow.id &&
+      (await pool.query("SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='accepted'", [viewerId, urow.id])).rowCount > 0;
+    if (urow.is_private && !(viewerId === urow.id || accepted)) return res.json([]);
+    const col = kind === 'followers' ? 'follower_id' : 'following_id';
+    const match = kind === 'followers' ? 'f.following_id' : 'f.follower_id';
+    const { rows } = await pool.query(
+      `SELECT u.id,u.username,u.display_name,u.avatar_url,u.is_founder,u.is_private
+       FROM follows f JOIN users u ON u.id=${col}
+       WHERE ${match}=$1 AND f.status='accepted' AND u.moderation_status='active'
+         AND ($2::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$2 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$2)))
+       ORDER BY u.id ASC LIMIT 100`, [urow.id, viewerId]);
+    res.json(rows);
+  }
+  app.get('/api/users/:username/followers', ah((req, res) => socialList(req, res, 'followers')));
+  app.get('/api/users/:username/following', ah((req, res) => socialList(req, res, 'following')));
 
   // ---- media serving (durable storage, supports Range for video seeking) ----
   async function mediaMeta(name) {
@@ -563,7 +671,8 @@ async function createApp(env = process.env) {
     const meId = me && me.id ? me.id : null;
     const { rows } = await pool.query(
       `SELECT p.id,p.user_id,p.kind,p.caption,p.media_path,p.original_filename,p.duration_seconds,p.created_at,
-              u.username,u.display_name,u.avatar_url,
+              p.source_name,p.source_author,p.source_url,p.embed_url,p.source_license,p.embed_only,p.category,
+              u.username,u.display_name,u.avatar_url,u.is_system,
               (SELECT count(*)::int FROM likes l WHERE l.post_id=p.id) AS likes,
               (SELECT count(*)::int FROM comments c WHERE c.post_id=p.id AND c.moderation_status='approved') AS comments,
               ($4::int IS NOT NULL AND EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=$4)) AS liked_by_me,
@@ -640,8 +749,15 @@ async function createApp(env = process.env) {
     if (!st.notifications_enabled) return;
     const key = { like: 'notifications_likes', comment: 'notifications_comments', follow: 'notifications_follows', follow_request: 'notifications_follows', follow_accept: 'notifications_follows', message: 'notifications_messages' }[type];
     if (key && st[key] === false) return;
-    return pool.query('INSERT INTO notifications(user_id,actor_id,type,post_id) VALUES($1,$2,$3,$4)', [userId, actorId, type, postId]);
+    // A recipient with a live socket already gets the message instantly; no need to pile up DB notifications.
+    if (type === 'message' && realtime && realtime.isOnline(userId)) return;
+    const ins = await pool.query('INSERT INTO notifications(user_id,actor_id,type,post_id) VALUES($1,$2,$3,$4) RETURNING id, type, created_at', [userId, actorId, type, postId]);
+    if (realtime) realtime.toUser(userId, 'notify', { id: ins.rows[0].id, type });
+    return ins;
   };
+  // Realtime engine (Socket.IO). attach(httpServer) is called by main() and by realtime tests.
+  const realtime = createRealtime({ pool, env, jwtSecret: JWT_SECRET, log: console, notify: (u, a, t, pid) => notify(u, a, t, pid) });
+  selfheal.setRealtime(realtime);
 
   app.post('/api/posts/:id/like', auth, writeLimiter, ah(async (req, res) => {
     const post = await postOwner(req.params.id, req.user.id);
@@ -718,6 +834,22 @@ async function createApp(env = process.env) {
     }
     await notify(post.user_id, req.user.id, 'comment', req.params.id);
     res.status(201).json({ ...rows[0], username: req.user.username, item_id: item.id });
+  }));
+  // Delete a comment: allowed for the comment's author or the post's owner. Soft-deleted so the
+  // moderation trail stays intact; the row disappears from every public listing and count.
+  app.delete('/api/posts/:id/comments/:cid', auth, writeLimiter, ah(async (req, res) => {
+    const cid = int(req.params.cid, -1);
+    const post = await postOwner(req.params.id, req.user.id);
+    if (!post || cid <= 0) return res.status(404).json({ error: 'not_found' });
+    const c = (await pool.query(
+      "SELECT id, user_id FROM comments WHERE id=$1 AND post_id=$2 AND moderation_status='approved'", [cid, req.params.id])).rows[0];
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    const postAuthor = (await pool.query('SELECT user_id FROM posts WHERE id=$1', [req.params.id])).rows[0];
+    if (c.user_id !== req.user.id && (!postAuthor || postAuthor.user_id !== req.user.id)) {
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    await pool.query("UPDATE comments SET moderation_status='deleted' WHERE id=$1", [cid]);
+    res.json({ ok: true, id: cid });
   }));
 
   app.patch('/api/posts/:id', auth, ah(async (req, res) => {
@@ -851,6 +983,14 @@ async function createApp(env = process.env) {
        ORDER BY n.created_at DESC LIMIT 50`, [req.user.id]);
     res.json(rows);
   }));
+  // Mark notifications as read: all of them, or the single one given as { id }.
+  app.post('/api/notifications/read', auth, writeLimiter, ah(async (req, res) => {
+    const id = int((req.body || {}).id, -1);
+    const r = id > 0
+      ? await pool.query('UPDATE notifications SET is_read=TRUE WHERE user_id=$1 AND id=$2 AND is_read=FALSE', [req.user.id, id])
+      : await pool.query('UPDATE notifications SET is_read=TRUE WHERE user_id=$1 AND is_read=FALSE', [req.user.id]);
+    res.json({ ok: true, marked: r.rowCount });
+  }));
 
   // ---- stories ----
   app.get('/api/stories', ah(async (req, res) => {
@@ -916,50 +1056,91 @@ async function createApp(env = process.env) {
       if (other <= 0) return res.status(400).json({ error: 'invalid with' });
       if (await isBlockedBetween(req.user.id, other)) return res.status(403).json({ error: 'blocked' });
       const { rows } = await pool.query(
-        `SELECT m.id,m.from_id,m.to_id,m.body,m.created_at,u.username
+        `SELECT m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m.media_mime,m.media_name,m.media_size,
+                m.duration_seconds,m.reply_to,m.delivered_at,m.read_at,m.deleted_at,m.created_at,
+                u.username,u.display_name,u.avatar_url
          FROM messages m JOIN users u ON u.id=m.from_id
-         WHERE (m.from_id=$1 AND m.to_id=$2) OR (m.from_id=$2 AND m.to_id=$1)
+         WHERE m.group_id IS NULL AND ((m.from_id=$1 AND m.to_id=$2) OR (m.from_id=$2 AND m.to_id=$1))
          ORDER BY m.created_at ASC LIMIT 200`, [req.user.id, other]);
-      return res.json(rows);
+      return res.json(rows.map(maskMsg));
     }
     const { rows } = await pool.query(
-      `SELECT m.id,m.from_id,m.to_id,m.body,m.created_at,u.username
+      `SELECT m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m.media_mime,m.media_name,m.media_size,
+              m.duration_seconds,m.reply_to,m.delivered_at,m.read_at,m.deleted_at,m.created_at,u.username,u.display_name,u.avatar_url
        FROM messages m JOIN users u ON u.id=m.from_id
-       WHERE m.from_id=$1 OR m.to_id=$1 ORDER BY m.created_at DESC LIMIT 100`, [req.user.id]);
-    res.json(rows);
+       WHERE m.group_id IS NULL AND (m.from_id=$1 OR m.to_id=$1) ORDER BY m.created_at DESC LIMIT 100`, [req.user.id]);
+    res.json(rows.map(maskMsg));
   }));
   app.get('/api/messages/threads', auth, ah(async (req, res) => {
     const { rows } = await pool.query(
       `WITH mine AS (
          SELECT m.*, CASE WHEN m.from_id=$1 THEN m.to_id ELSE m.from_id END AS other_id
-         FROM messages m WHERE m.from_id=$1 OR m.to_id=$1
+         FROM messages m WHERE m.group_id IS NULL AND (m.from_id=$1 OR m.to_id=$1)
        ), latest AS (
-         SELECT DISTINCT ON (other_id) other_id, body, created_at, from_id FROM mine
+         SELECT DISTINCT ON (other_id) other_id, body, created_at, from_id, kind, deleted_at FROM mine
          ORDER BY other_id, created_at DESC
        )
        SELECT u.id,u.username,u.display_name,u.avatar_url,
-              l.body AS last_body, l.created_at AS last_at, (l.from_id=$1) AS last_from_me
+              CASE WHEN l.deleted_at IS NULL THEN l.body ELSE '' END AS last_body,
+              CASE WHEN l.deleted_at IS NULL THEN l.kind ELSE 'deleted' END AS last_kind,
+              l.created_at AS last_at, (l.from_id=$1) AS last_from_me,
+              (SELECT count(*)::int FROM messages x WHERE x.from_id=l.other_id AND x.to_id=$1 AND x.group_id IS NULL
+                 AND x.read_at IS NULL AND x.deleted_at IS NULL) AS unread
        FROM latest l JOIN users u ON u.id=l.other_id
        WHERE NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=l.other_id) OR (b.blocker_id=l.other_id AND b.blocked_id=$1))
        ORDER BY l.created_at DESC LIMIT 100`, [req.user.id]);
     res.json(rows);
   }));
-  app.post('/api/messages', auth, featureGate, writeLimiter, upload.none(), ah(async (req, res) => {
+  app.post('/api/messages', auth, featureGate, writeLimiter, upload.single('media'), ah(async (req, res) => {
     const b = req.body || {};
     const toId = int(b.to_id, -1);
-    const body = str(b.body).trim();
+    let body = str(b.body).trim();
+    const hasFile = !!(req.file && req.file.buffer);
     if (toId <= 0) return res.status(400).json({ error: 'invalid to_id' });
-    if (!body || body.length > 2000) return res.status(400).json({ error: 'invalid message' });
-    const t = await pool.query("SELECT id FROM users WHERE id=$1 AND moderation_status='active'", [toId]);
+    if (body.length > 2000) return res.status(400).json({ error: 'invalid message' });
+    if (!body && !hasFile) return res.status(400).json({ error: 'invalid message' });
+    const t = await pool.query("SELECT id, username, display_name, avatar_url FROM users WHERE id=$1 AND moderation_status='active'", [toId]);
     if (!t.rows[0]) return res.status(404).json({ error: 'not_found' });
     if (await isBlockedBetween(req.user.id, toId)) return res.status(403).json({ error: 'blocked' });
+    const media = hasFile ? await saveChatMedia(req.file, req.user.id, { kindHint: b.kind_hint || b.kind, duration: b.duration, name: b.filename || req.file.originalname }) : null;
+    let replyTo = str(b.reply_to).trim().slice(0, 80) || null;
+    if (replyTo) {
+      const q = await pool.query('SELECT 1 FROM messages WHERE id=$1 AND group_id IS NULL AND deleted_at IS NULL AND ((from_id=$2 AND to_id=$3) OR (from_id=$3 AND to_id=$2))', [replyTo, req.user.id, toId]);
+      if (!q.rows[0]) replyTo = null;
+    }
     const id = 'm' + Date.now() + Math.random().toString(36).slice(2, 5);
     const { rows } = await pool.query(
-      'INSERT INTO messages(id,from_id,to_id,body) VALUES($1,$2,$3,$4) RETURNING *', [id, req.user.id, toId, body]);
+      `INSERT INTO messages(id,from_id,to_id,body,kind,media_path,media_mime,media_name,media_size,duration_seconds,reply_to)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [id, req.user.id, toId, body, media ? media.kind : 'text', media && media.media_path, media && media.media_mime,
+        media && media.media_name, media && media.media_size, media && media.duration_seconds, replyTo]);
+    const row = rows[0];
+    // Instant delivery: if the recipient has a live socket the message is delivered the moment it is stored.
+    if (realtime.isOnline(toId)) {
+      const d = await pool.query('UPDATE messages SET delivered_at=now() WHERE id=$1 RETURNING delivered_at', [id]);
+      row.delivered_at = d.rows[0].delivered_at;
+    }
+    const me = (await pool.query('SELECT username, display_name, avatar_url FROM users WHERE id=$1', [req.user.id])).rows[0] || {};
+    const out = { ...row, username: me.username, display_name: me.display_name, avatar_url: me.avatar_url || null };
+    realtime.toUser(toId, 'message:new', out);
+    realtime.toUser(req.user.id, 'message:new', { ...out, self: true }); // my other tabs/devices stay in sync
+    if (row.delivered_at) realtime.toUser(req.user.id, 'message:delivered', { by: toId, ids: [id], at: row.delivered_at });
     await notify(toId, req.user.id, 'message');
-    res.status(201).json(rows[0]);
+    res.status(201).json(row);
   }));
 
+  // Chat v2 (additive): receipts, unread, delete, groups, call log + ICE config.
+  const chatV2 = createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, saveChatMedia, ah, realtime });
+  app.use('/api/messages', chatV2.extrasRouter);
+  app.use('/api/groups', chatV2.groupsRouter);
+  app.use('/api/calls', chatV2.callsRouter);
+
+  // ---- conversation icon preferences (per user, per conversation) ----
+  app.use('/api/messages/icon', createChatPrefs({ pool, auth, writeLimiter, upload, saveImage, ah }));
+
+  // ---- content import hub: admin routes (sources, review queue) + license sweep ----
+  const importHub = createImportHub({ pool, env, log: console, storage, newMediaName, detectMediaType });
+  importHub.attachAdmin(admin.router, { adminAuth: admin.adminAuth, need: admin.need, audit: admin.audit, ah });
   // ---- reports (any signed-in user) ----
   app.post('/api/reports', auth, writeLimiter, ah(async (req, res) => {
     const b = req.body || {};
@@ -1089,14 +1270,26 @@ async function createApp(env = process.env) {
   // ---- SOCIA ADMIN API (separate admin accounts; never accepts user JWTs) ----
   app.use('/api/admin', admin.router);
 
+  // ---- versioned HTML shell + service worker (never cached at the edge/browser; assets carry ?v=) ----
+  const sendShell = (res, html) => { res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.type('html').send(html); };
+  app.get(['/', '/index.html'], (req, res, next) => HTML_TPL.app ? sendShell(res, HTML_TPL.app) : next());
+  app.get(['/admin', '/admin/', '/admin/index.html'], (req, res, next) => HTML_TPL.admin ? sendShell(res, HTML_TPL.admin) : next());
+  app.get('/sw.js', (req, res, next) => {
+    if (!HTML_TPL.sw) return next();
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.set('Service-Worker-Allowed', '/');
+    res.type('application/javascript').send(HTML_TPL.sw);
+  });
+
   // ---- static frontend ----
   app.use(express.static(PUBLIC_DIR, {
     etag: true, maxAge: 0, redirect: false,
-    setHeaders(res, filePath) {
+    setHeaders(res, filePath, stat) {
       // Long-lived cache for versionless static art; everything else revalidates via ETag.
       if (/[\\/]splash-[^\\/]+\.png$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
       else if (/[\\/](apple-touch-icon|favicon-32|icon-192|icon-512|icon-maskable-512)\.png$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=3600');
       else if (/[\\/](logo|icon)\.svg$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=3600');
+      else if (/[\\/](styles\.css|app\.js|i18n\.js|admin\.css|admin\.js|admin-i18n\.js)$/.test(filePath)
+        && res.req && res.req.query && typeof res.req.query.v === 'string' && res.req.query.v) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       else res.setHeader('Cache-Control', 'no-cache');
     },
   }));
@@ -1116,21 +1309,41 @@ async function createApp(env = process.env) {
     if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: 'invalid_json' });
     if (err && err.type === 'entity.too.large') return res.status(413).json({ error: 'payload_too_large' });
     if (err && err.name === 'MulterError') {
+      selfheal.recordUploadFailure();
       return res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
         .json({ error: err.code === 'LIMIT_FILE_SIZE' ? 'file_too_large' : 'upload_error' });
     }
     if (err && err.status && err.status < 500 && err.expose) return res.status(err.status).json({ error: 'bad_request' });
+    selfheal.recordError(err, { source: req.method + ' ' + req.path });
     console.error('[error]', req.method, req.path, err && err.stack ? err.stack : err);
     res.status(500).json({ error: 'internal_error' });
   });
 
-  return { app, pool, storage };
+  return { app, pool, storage, realtime, version: APP_VERSION };
 }
 
 async function main() {
   const ctx = await createApp(process.env);
   const port = Number(process.env.PORT || 3000);
-  ctx.app.listen(port, () => console.log('Socia backend on', port, '| storage:', ctx.storage.driver));
+  const server = http.createServer(ctx.app);
+  ctx.realtime.attach(server); // Socket.IO shares the same port as the API (path /socket.io)
+  server.listen(port, () => console.log('Socia backend on', port, '| storage:', ctx.storage.driver, '| version:', ctx.version, '| realtime: on'));
+  if (ctx.app.locals.selfheal) ctx.app.locals.selfheal.start();
+  // Graceful drain: on SIGTERM (deploy / scale-in) stop accepting connections, let in-flight requests finish,
+  // then close the pool. Sessions live in JWTs + the database, so a restart never logs anyone out.
+  let closing = false;
+  const shutdown = signal => {
+    if (closing) return; closing = true;
+    console.log('[shutdown]', signal, 'received — draining connections');
+    if (ctx.app.locals.selfheal) { try { ctx.app.locals.selfheal.stop(); } catch (e) {} }
+    const force = setTimeout(() => { try { server.closeAllConnections && server.closeAllConnections(); } catch (e) {} process.exit(0); }, 12000);
+    force.unref();
+    try { ctx.realtime.close(); } catch (e) {} // stop realtime sockets so HTTP can drain immediately
+    server.close(() => { ctx.pool.end().catch(() => {}).then(() => process.exit(0)); });
+    if (server.closeIdleConnections) server.closeIdleConnections();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 if (require.main === module) main().catch(e => { console.error('fatal:', e.message); process.exit(1); });
 

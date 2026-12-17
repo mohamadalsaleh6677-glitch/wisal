@@ -1,0 +1,254 @@
+'use strict';
+// SOCIA realtime layer (Socket.IO): instant message push, delivery/read receipts, typing,
+// chat-group fan-out, and real 1:1 WebRTC call signalling (audio / video).
+// The server only relays signalling (SDP/ICE) and keeps call log rows. Media flows peer-to-peer
+// over DTLS-SRTP and is never recorded or stored by SOCIA.
+const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
+
+const DISCONNECT_GRACE_MS = 10000;
+
+function iceConfigFor(env) {
+  const iceServers = [{ urls: String(env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map(s => s.trim()).filter(Boolean) }];
+  if (env.TURN_URL) {
+    iceServers.push({
+      urls: String(env.TURN_URL).split(',').map(s => s.trim()).filter(Boolean),
+      username: env.TURN_USERNAME || '',
+      credential: env.TURN_CREDENTIAL || '',
+    });
+  }
+  return { iceServers, turn_configured: !!env.TURN_URL };
+}
+
+function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) {
+  let io = null;
+  const userSockets = new Map();   // userId -> Set(socketId)
+  const socketUsers = new Map();   // socketId -> { id, username }
+  const activeCalls = new Map();   // callId -> in-memory call record (ringing / answered only)
+  const allowedOrigins = String(env.APP_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
+  const ringMs = Number(env.CALL_RING_MS || 35000);
+
+  const isOnline = userId => { const s = userSockets.get(Number(userId)); return !!(s && s.size); };
+  const toUser = (userId, event, payload) => { if (io) io.to('u:' + Number(userId)).emit(event, payload); };
+  const toUsers = (ids, event, payload) => { for (const id of new Set((ids || []).map(Number))) toUser(id, event, payload); };
+
+  async function blockedBetween(a, b) {
+    if (!a || !b || a === b) return false;
+    const r = await pool.query(
+      'SELECT 1 FROM user_blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1) LIMIT 1', [a, b]);
+    return !!r.rows[0];
+  }
+
+  async function finalize(rec, status, endedBy = null) {
+    if (!rec || rec.final) return 0;
+    rec.final = true;
+    clearTimeout(rec.timer); clearTimeout(rec.grace);
+    activeCalls.delete(rec.id);
+    const dur = rec.answered_at ? Math.max(0, Math.round((Date.now() - new Date(rec.answered_at).getTime()) / 1000)) : 0;
+    try {
+      await pool.query(
+        `UPDATE calls SET status=$2, ended_at=now(), duration_s=$3
+         WHERE id=$1 AND status NOT IN ('ended','declined','missed','canceled','busy','failed')`, [rec.id, status, dur]);
+    } catch (e) { log.warn && log.warn('[calls] finalize failed', e.message); }
+    if (status === 'missed' && notify) {
+      try { await notify(rec.callee_id, rec.caller_id, 'missed_call', null); } catch (e) {}
+    }
+    return dur;
+  }
+  function endPayload(rec, status, endedBy) {
+    return { callId: rec.id, reason: status, ended_by: endedBy || null, duration_s: rec.answered_at ? Math.max(0, Math.round((Date.now() - new Date(rec.answered_at).getTime()) / 1000)) : 0 };
+  }
+  async function endAndNotify(rec, status, endedBy) {
+    await finalize(rec, status, endedBy);
+    const p = endPayload(rec, status, endedBy);
+    toUser(rec.caller_id, 'call:ended', p);
+    toUser(rec.callee_id, 'call:ended', p);
+  }
+
+  async function invite(socket, payload) {
+    const me = socket.data.user;
+    const to = parseInt(payload && payload.to, 10);
+    const kind = payload && payload.kind === 'video' ? 'video' : 'audio';
+    if (!Number.isInteger(to) || to <= 0 || to === me.id) return { error: 'invalid_to' };
+    const t = (await pool.query('SELECT id, username, display_name, avatar_url, moderation_status FROM users WHERE id=$1', [to])).rows[0];
+    if (!t || t.moderation_status !== 'active') return { error: 'not_found' };
+    if (await blockedBetween(me.id, to)) return { error: 'blocked' };
+    // one active call per person: if either side is already ringing/in a call, tell the caller why
+    for (const c of activeCalls.values()) {
+      if (c.caller_id === me.id || c.callee_id === me.id) return { error: 'in_call' };
+      if (c.caller_id === to || c.callee_id === to) {
+        const id = 'c' + Date.now() + Math.random().toString(36).slice(2, 6);
+        await pool.query("INSERT INTO calls(id,caller_id,callee_id,kind,status,ended_at,duration_s) VALUES($1,$2,$3,$4,'busy',now(),0)", [id, me.id, to, kind]);
+        return { error: 'busy' };
+      }
+    }
+    const id = 'c' + Date.now() + Math.random().toString(36).slice(2, 6);
+    const started = await pool.query(
+      "INSERT INTO calls(id,caller_id,callee_id,kind,status) VALUES($1,$2,$3,$4,'ringing') RETURNING started_at", [id, me.id, to, kind]);
+    const rec = {
+      id, caller_id: me.id, callee_id: to, kind, status: 'ringing', answered_at: null, final: false, timer: null, grace: null,
+      caller: { id: me.id, username: me.username, display_name: socket.data.display_name || me.username, avatar_url: socket.data.avatar_url || null },
+      started_at: started.rows[0].started_at,
+    };
+    rec.timer = setTimeout(() => {
+      if (rec.final || rec.status !== 'ringing') return;
+      endAndNotify(rec, 'missed', null).catch(() => {});
+    }, ringMs);
+    if (rec.timer.unref) rec.timer.unref();
+    activeCalls.set(id, rec);
+    toUser(to, 'call:invite', { callId: id, kind, from: rec.caller, started_at: rec.started_at });
+    return { ok: true, callId: id, kind, callee_online: isOnline(to), started_at: rec.started_at };
+  }
+
+  function otherParty(rec, userId) { return rec.caller_id === userId ? rec.callee_id : rec.caller_id; }
+  function participant(rec, userId) { return rec && (rec.caller_id === userId || rec.callee_id === userId); }
+
+  async function relay(userId, event, msg) {
+    const callId = msg && msg.callId;
+    const rec = activeCalls.get(callId);
+    if (!rec || rec.status !== 'answered' || !participant(rec, userId)) return;
+    toUser(otherParty(rec, userId), event, { ...msg, callId, from: userId });
+  }
+
+  async function onConnection(socket) {
+    const me = socket.data.user;
+    socket.join('u:' + me.id);
+    if (!userSockets.has(me.id)) userSockets.set(me.id, new Set());
+    userSockets.get(me.id).add(socket.id);
+    socketUsers.set(socket.id, me);
+
+    // A socket that connects is a device that can receive right now: mark pending 1:1 messages delivered.
+    try {
+      const r = await pool.query(
+        `UPDATE messages SET delivered_at=now() WHERE to_id=$1 AND delivered_at IS NULL AND group_id IS NULL AND deleted_at IS NULL
+         RETURNING id, from_id`, [me.id]);
+      if (r.rows.length) {
+        const bySender = new Map();
+        for (const row of r.rows) {
+          if (!bySender.has(row.from_id)) bySender.set(row.from_id, []);
+          bySender.get(row.from_id).push(row.id);
+        }
+        for (const [sender, ids] of bySender) toUser(sender, 'message:delivered', { by: me.id, ids, at: new Date().toISOString() });
+      }
+    } catch (e) { log.warn && log.warn('[rt] deliver sweep failed', e.message); }
+    // Late-connecting device rings for a call that is still ringing for this user.
+    for (const rec of activeCalls.values()) {
+      if (rec.callee_id === me.id && rec.status === 'ringing' && !rec.final) {
+        socket.emit('call:invite', { callId: rec.id, kind: rec.kind, from: rec.caller, started_at: rec.started_at });
+      }
+    }
+    socket.emit('ready', { user_id: me.id, at: new Date().toISOString() });
+
+    socket.on('typing', async payload => {
+      try {
+        const to = parseInt(payload && payload.to, 10);
+        if (!Number.isInteger(to) || to <= 0 || to === me.id) return;
+        if (await blockedBetween(me.id, to)) return;
+        toUser(to, 'typing', { from: me.id, username: me.username });
+      } catch (e) {}
+    });
+
+    socket.on('call:invite', async (payload, ack) => {
+      try { const res = await invite(socket, payload); if (typeof ack === 'function') ack(res); }
+      catch (e) { log.warn && log.warn('[calls] invite failed', e.message); if (typeof ack === 'function') ack({ error: 'failed' }); }
+    });
+
+    socket.on('call:accept', async (payload, ack) => {
+      const rec = activeCalls.get(payload && payload.callId);
+      const done = o => { if (typeof ack === 'function') ack(o); };
+      if (!rec) return done({ error: 'not_found' });
+      if (rec.callee_id !== me.id) return done({ error: 'forbidden' });
+      if (rec.status !== 'ringing' || rec.final) return done({ error: 'not_ringing' });
+      rec.status = 'answered'; rec.answered_at = new Date();
+      clearTimeout(rec.timer);
+      await pool.query("UPDATE calls SET status='answered', answered_at=now() WHERE id=$1", [rec.id]);
+      toUser(rec.caller_id, 'call:accepted', { callId: rec.id, by: me.id, kind: rec.kind });
+      for (const sid of userSockets.get(me.id) || []) {
+        if (sid !== socket.id) io.to(sid).emit('call:ended', { callId: rec.id, reason: 'answered_elsewhere', ended_by: me.id, duration_s: 0 });
+      }
+      done({ ok: true, callId: rec.id });
+    });
+
+    socket.on('call:decline', async payload => {
+      const rec = activeCalls.get(payload && payload.callId);
+      if (!rec || rec.callee_id !== me.id || rec.status !== 'ringing' || rec.final) return;
+      rec.final = true;
+      clearTimeout(rec.timer);
+      activeCalls.delete(rec.id);
+      await pool.query("UPDATE calls SET status='declined', ended_at=now(), duration_s=0 WHERE id=$1 AND status='ringing'", [rec.id]);
+      toUser(rec.caller_id, 'call:declined', { callId: rec.id, by: me.id });
+      toUser(rec.callee_id, 'call:ended', { callId: rec.id, reason: 'declined', ended_by: me.id, duration_s: 0 });
+    });
+
+    socket.on('call:end', async payload => {
+      const rec = activeCalls.get(payload && payload.callId);
+      if (!rec || !participant(rec, me.id) || rec.final) return;
+      if (rec.status === 'ringing') {
+        if (rec.caller_id === me.id) return endAndNotify(rec, 'canceled', me.id);
+        return endAndNotify(rec, 'declined', me.id); // callee ending a ringing call = decline
+      }
+      await endAndNotify(rec, 'ended', me.id);
+    });
+
+    socket.on('rtc:offer', msg => relay(me.id, 'rtc:offer', msg));
+    socket.on('rtc:answer', msg => relay(me.id, 'rtc:answer', msg));
+    socket.on('rtc:ice', msg => relay(me.id, 'rtc:ice', msg));
+    socket.on('call:state', msg => relay(me.id, 'call:state', msg));
+
+    socket.on('disconnect', () => {
+      socketUsers.delete(socket.id);
+      const set = userSockets.get(me.id);
+      if (set) { set.delete(socket.id); if (!set.size) userSockets.delete(me.id); }
+      if (isOnline(me.id)) return;
+      // grace period: a quick reconnect (mobile network switch / page reload) must not drop a live call
+      for (const rec of activeCalls.values()) {
+        if (rec.status !== 'answered' || rec.final || !participant(rec, me.id)) continue;
+        if (rec.grace) clearTimeout(rec.grace);
+        rec.grace = setTimeout(() => {
+          if (rec.final || isOnline(rec.caller_id) && isOnline(rec.callee_id)) return;
+          if (!isOnline(me.id)) endAndNotify(rec, 'ended', me.id).catch(() => {});
+        }, DISCONNECT_GRACE_MS);
+        if (rec.grace.unref) rec.grace.unref();
+      }
+    });
+  }
+
+  function attach(httpServer) {
+    io = new Server(httpServer, {
+      path: '/socket.io',
+      serveClient: true,
+      pingInterval: 20000,
+      pingTimeout: 15000,
+      maxHttpBufferSize: 1e6,
+      cors: { origin: (origin, cb) => cb(null, !origin || allowedOrigins.includes(origin)), methods: ['GET', 'POST'] },
+    });
+    io.use(async (socket, next) => {
+      try {
+        const token = (socket.handshake.auth && socket.handshake.auth.token) || '';
+        const payload = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] });
+        if (!payload || !payload.id) return next(new Error('unauthorized'));
+        const u = (await pool.query('SELECT id, username, display_name, avatar_url, moderation_status, suspended_until, token_version FROM users WHERE id=$1', [payload.id])).rows[0];
+        if (!u) return next(new Error('unauthorized'));
+        if (Number(payload.tv || 0) !== Number(u.token_version || 0)) return next(new Error('session_expired'));
+        const suspendedExpired = u.moderation_status === 'disabled' && u.suspended_until && new Date(u.suspended_until) <= new Date();
+        if (u.moderation_status !== 'active' && !suspendedExpired) return next(new Error('account_inactive'));
+        socket.data.user = { id: u.id, username: u.username };
+        socket.data.display_name = u.display_name || u.username;
+        socket.data.avatar_url = u.avatar_url || null;
+        next();
+      } catch (e) { next(new Error('unauthorized')); }
+    });
+    io.on('connection', socket => { onConnection(socket).catch(e => log.warn && log.warn('[rt] connection failed', e.message)); });
+    return io;
+  }
+
+  function close() {
+    for (const rec of activeCalls.values()) { clearTimeout(rec.timer); clearTimeout(rec.grace); rec.final = true; }
+    activeCalls.clear();
+    if (io) { try { io.close(); } catch (e) {} io = null; }
+  }
+
+  return { attach, close, toUser, toUsers, isOnline, iceConfig: () => iceConfigFor(env), activeCalls };
+}
+
+module.exports = { createRealtime, iceConfigFor };

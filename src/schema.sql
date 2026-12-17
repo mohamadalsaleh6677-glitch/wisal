@@ -346,4 +346,175 @@ CREATE TABLE IF NOT EXISTS user_blocks(
   CHECK(blocker_id <> blocked_id));
 CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON user_blocks(blocked_id);
 CREATE INDEX IF NOT EXISTS idx_follows_status ON follows(following_id, status);
+
+-- ===== v3: conversation icons, imported content attribution, content sources & review queue =====
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT FALSE;
+-- One row per (viewer, peer): each side of a conversation picks its own icon and never sees the other's.
+CREATE TABLE IF NOT EXISTS conversation_prefs(
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  peer_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  icon_key TEXT,
+  icon_url TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(user_id, peer_id),
+  CHECK (user_id <> peer_id),
+  CHECK (icon_key IS NOT NULL OR icon_url IS NOT NULL));
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_id INT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_name TEXT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_author TEXT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_url TEXT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS embed_url TEXT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_license TEXT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS embed_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS category TEXT;
+CREATE TABLE IF NOT EXISTS content_sources(
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('rss','youtube','instagram','tiktok','stock','creator','manual')),
+  feed_url TEXT,
+  homepage_url TEXT,
+  license_type TEXT NOT NULL DEFAULT 'unknown',
+  license_note TEXT,
+  categories JSONB NOT NULL DEFAULT '[]'::jsonb,
+  default_section TEXT NOT NULL DEFAULT 'explore',
+  license_expires_at TIMESTAMPTZ,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  status TEXT NOT NULL DEFAULT 'pending',
+  last_sync_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_by INT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS import_items(
+  id SERIAL PRIMARY KEY,
+  source_id INT NOT NULL REFERENCES content_sources(id) ON DELETE CASCADE,
+  external_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  author TEXT,
+  thumbnail_url TEXT,
+  summary TEXT,
+  embed_only BOOLEAN NOT NULL DEFAULT FALSE,
+  section TEXT,
+  category TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','removed','failed')),
+  decision_reason TEXT,
+  decided_by INT,
+  decided_at TIMESTAMPTZ,
+  post_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(source_id, external_id));
+CREATE INDEX IF NOT EXISTS import_items_status_idx ON import_items(status);
 CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users (lower(username));
+
+-- ================= SOCIA Self-Healing & Autonomous Monitoring (additive) =================
+CREATE TABLE IF NOT EXISTS sys_metrics(
+ id BIGSERIAL PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ cpu_pct REAL, mem_pct REAL, rss_mb REAL, heap_mb REAL, loop_lag_ms REAL,
+ db_ok BOOLEAN, db_latency_ms REAL, db_connections INT, db_size_mb REAL,
+ req_total INT DEFAULT 0, req_errors INT DEFAULT 0, p95_ms REAL, error_rate REAL,
+ socket_ok BOOLEAN, online_users INT DEFAULT 0, outbox_pending INT DEFAULT 0,
+ backups_total INT DEFAULT 0, backups_failed INT DEFAULT 0, upload_failures INT DEFAULT 0,
+ disk_pct REAL, shedding BOOLEAN DEFAULT FALSE);
+CREATE INDEX IF NOT EXISTS idx_sys_metrics_created ON sys_metrics(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sys_incidents(
+ id BIGSERIAL PRIMARY KEY, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, severity TEXT NOT NULL,
+ title TEXT NOT NULL, detail TEXT, status TEXT NOT NULL DEFAULT 'open',
+ occurrences INT NOT NULL DEFAULT 1, first_seen TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+ resolved_at TIMESTAMPTZ, repair_attempts INT NOT NULL DEFAULT 0, next_retry_at TIMESTAMPTZ,
+ needs_human BOOLEAN NOT NULL DEFAULT FALSE, meta JSONB NOT NULL DEFAULT '{}'::jsonb);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sys_incidents_open_fp ON sys_incidents(fingerprint) WHERE status IN ('open','repairing');
+CREATE INDEX IF NOT EXISTS idx_sys_incidents_last ON sys_incidents(last_seen DESC);
+
+CREATE TABLE IF NOT EXISTS sys_repairs(
+ id BIGSERIAL PRIMARY KEY, incident_id BIGINT REFERENCES sys_incidents(id) ON DELETE SET NULL,
+ action TEXT NOT NULL, actor TEXT NOT NULL DEFAULT 'auto-healer', approved_by TEXT,
+ status TEXT NOT NULL, detail JSONB NOT NULL DEFAULT '{}'::jsonb, verify JSONB NOT NULL DEFAULT '{}'::jsonb,
+ started_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ);
+CREATE INDEX IF NOT EXISTS idx_sys_repairs_started ON sys_repairs(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS sys_alerts(
+ id BIGSERIAL PRIMARY KEY, incident_id BIGINT REFERENCES sys_incidents(id) ON DELETE SET NULL,
+ event TEXT NOT NULL, severity TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending', channel TEXT, attempts INT NOT NULL DEFAULT 0, last_error TEXT,
+ delivered_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_sys_alerts_created ON sys_alerts(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sys_repair_state(
+ action TEXT PRIMARY KEY, consecutive_failures INT NOT NULL DEFAULT 0, total_failures INT NOT NULL DEFAULT 0,
+ total_success INT NOT NULL DEFAULT 0, circuit_open_until TIMESTAMPTZ, last_run_at TIMESTAMPTZ, last_result TEXT,
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS sys_approvals(
+ id BIGSERIAL PRIMARY KEY, incident_id BIGINT, action TEXT NOT NULL, params JSONB NOT NULL DEFAULT '{}'::jsonb,
+ reason TEXT, status TEXT NOT NULL DEFAULT 'pending', requested_by TEXT NOT NULL DEFAULT 'auto-healer',
+ decided_by TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), decided_at TIMESTAMPTZ);
+
+CREATE TABLE IF NOT EXISTS sys_error_groups(
+ id BIGSERIAL PRIMARY KEY, signature TEXT UNIQUE NOT NULL, sample TEXT, source TEXT,
+ count INT NOT NULL DEFAULT 1, first_seen TIMESTAMPTZ NOT NULL DEFAULT now(), last_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
+ diagnosis JSONB NOT NULL DEFAULT '{}'::jsonb);
+
+CREATE TABLE IF NOT EXISTS notification_outbox(
+ id BIGSERIAL PRIMARY KEY, dedupe_key TEXT UNIQUE, user_id INT NOT NULL, actor_id INT, type TEXT NOT NULL, post_id TEXT,
+ status TEXT NOT NULL DEFAULT 'pending', attempts INT NOT NULL DEFAULT 0, last_error TEXT,
+ next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(), created_at TIMESTAMPTZ NOT NULL DEFAULT now(), delivered_at TIMESTAMPTZ);
+CREATE INDEX IF NOT EXISTS idx_notif_outbox_pending ON notification_outbox(status, next_attempt_at);
+
+-- ==========================================================================
+-- Phase 2B: realtime messaging, attachments, receipts, groups, calls (all additive)
+-- ==========================================================================
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'text';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_path TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_mime TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_name TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_size INT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS duration_seconds REAL;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS group_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_messages_group_created ON messages(group_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(to_id, read_at) WHERE group_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS chat_groups(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  avatar_url TEXT,
+  owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS chat_group_members(
+  group_id TEXT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member',
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_read_at TIMESTAMPTZ,
+  PRIMARY KEY(group_id, user_id));
+CREATE INDEX IF NOT EXISTS idx_chat_group_members_user ON chat_group_members(user_id);
+
+-- Call log + signalling bookkeeping. Media is peer-to-peer (WebRTC); nothing is recorded here.
+CREATE TABLE IF NOT EXISTS calls(
+  id TEXT PRIMARY KEY,
+  caller_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  callee_id INT REFERENCES users(id) ON DELETE CASCADE,
+  group_id TEXT,
+  kind TEXT NOT NULL DEFAULT 'audio',
+  status TEXT NOT NULL DEFAULT 'ringing',
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  answered_at TIMESTAMPTZ,
+  ended_at TIMESTAMPTZ,
+  duration_s INT,
+  callee_seen BOOLEAN NOT NULL DEFAULT FALSE);
+CREATE INDEX IF NOT EXISTS idx_calls_caller ON calls(caller_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_calls_callee ON calls(callee_id, started_at DESC);
+
+
+-- ================= External monitor heartbeats (independent 24/7 probe, additive) =================
+CREATE TABLE IF NOT EXISTS sys_external_heartbeats(
+ id BIGSERIAL PRIMARY KEY, source TEXT NOT NULL DEFAULT 'external-monitor', target TEXT,
+ ok BOOLEAN NOT NULL, latency_ms REAL, version TEXT, status TEXT,
+ consecutive_failures INT NOT NULL DEFAULT 0,
+ checked_at TIMESTAMPTZ NOT NULL DEFAULT now(), received_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_sys_ext_hb_received ON sys_external_heartbeats(received_at DESC);

@@ -9,6 +9,7 @@ const { rateLimit } = require('express-rate-limit');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
 const { REASONS } = require('./moderation');
 const { createModeration } = require('./moderation-service');
+const { REPAIR_CATALOG } = require('./selfheal');
 
 const ALL_PERMS = [
   'dashboard.view', 'users.view', 'users.manage', 'users.delete',
@@ -208,7 +209,8 @@ function createAdmin({ pool, env = {}, jwtSecret, log = console, moderation = nu
     const q = async sql => (await pool.query(sql)).rows[0];
     const [users, posts, stories, comments, messages, likes, reportsOpen, newUsers, signups, modCounts, modAppeals, sanctionsActive] = await Promise.all([
       q(`SELECT count(*)::int total, count(*) FILTER (WHERE moderation_status='active')::int active,
-                count(*) FILTER (WHERE moderation_status='disabled')::int disabled, count(*) FILTER (WHERE moderation_status='banned')::int banned
+                count(*) FILTER (WHERE moderation_status='disabled')::int disabled, count(*) FILTER (WHERE moderation_status='banned')::int banned,
+                count(*) FILTER (WHERE moderation_status='active' AND restricted_until IS NOT NULL AND restricted_until > now())::int restricted
          FROM users`),
       q(`SELECT count(*)::int total, count(*) FILTER (WHERE kind='photo')::int photos, count(*) FILTER (WHERE kind='video')::int videos,
                 count(*) FILTER (WHERE kind='reel')::int reels, count(*) FILTER (WHERE kind='text')::int texts,
@@ -243,34 +245,91 @@ function createAdmin({ pool, env = {}, jwtSecret, log = console, moderation = nu
   // ---- users management ----
   router.get('/users', adminAuth, need('users.view'), ah(async (req, res) => {
     const q = str(req.query.q).trim().slice(0, 60);
-    const status = ['active', 'disabled', 'banned'].includes(req.query.status) ? req.query.status : null;
+    const status = ['active', 'disabled', 'banned', 'restricted'].includes(req.query.status) ? req.query.status : null;
     const limit = Math.min(Math.max(int(req.query.limit, 25), 1), 100);
     const off = Math.max(int(req.query.offset, 0), 0);
     const like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
-    const where = `WHERE ($1='' OR username ILIKE $2 OR display_name ILIKE $2) AND ($3::text IS NULL OR moderation_status=$3)`;
-    const total = (await pool.query(`SELECT count(*)::int n FROM users ${where}`, [q, like, status])).rows[0].n;
+    const where = `WHERE NOT COALESCE(u.is_system,FALSE) AND ($1='' OR u.username ILIKE $2 OR u.display_name ILIKE $2 OR ($1 ~ '^[0-9]+$' AND u.id = $1::int))
+      AND ($3::text IS NULL OR
+        ($3='restricted' AND u.moderation_status='active' AND u.restricted_until IS NOT NULL AND u.restricted_until > now()) OR
+        ($3<>'restricted' AND u.moderation_status=$3))`;
+    const total = (await pool.query(`SELECT count(*)::int n FROM users u ${where}`, [q, like, status])).rows[0].n;
     const rows = (await pool.query(
       `SELECT u.id,u.username,u.display_name,u.avatar_url,u.bio,u.is_founder,u.is_private,u.moderation_status,u.moderation_reason,u.moderated_at,u.created_at,
+              (u.restricted_until IS NOT NULL AND u.restricted_until > now()) AS is_restricted, u.restricted_until, u.restriction_reason,
               (SELECT count(*)::int FROM posts p WHERE p.user_id=u.id) AS posts,
               (SELECT count(*)::int FROM follows f WHERE f.following_id=u.id) AS followers,
               (SELECT count(*)::int FROM follows f WHERE f.follower_id=u.id) AS following
        FROM users u ${where} ORDER BY u.id DESC LIMIT $4 OFFSET $5`, [q, like, status, limit, off])).rows;
-    res.json({ rows, total });
+    const c = (await pool.query(
+      `SELECT count(*) FILTER (WHERE moderation_status='active' AND NOT (restricted_until IS NOT NULL AND restricted_until > now()))::int active,
+              count(*) FILTER (WHERE moderation_status='disabled')::int disabled,
+              count(*) FILTER (WHERE moderation_status='active' AND restricted_until IS NOT NULL AND restricted_until > now())::int restricted,
+              count(*) FILTER (WHERE moderation_status='banned')::int banned
+       FROM users WHERE NOT COALESCE(is_system,FALSE)`)).rows[0];
+    res.json({ rows, total, counts: c });
+  }));
+  // Full profile for the admin detail view: account record, recent posts, reports and the action history.
+  router.get('/users/:id', adminAuth, need('users.view'), ah(async (req, res) => {
+    const id = int(req.params.id, -1);
+    const u = (await pool.query(
+      `SELECT id, username, display_name, avatar_url, bio, is_founder, is_private, moderation_status, moderation_reason, moderated_at, moderated_by,
+              restricted_until, restriction_reason, created_at,
+              (restricted_until IS NOT NULL AND restricted_until > now()) AS is_restricted,
+              (SELECT count(*)::int FROM posts p WHERE p.user_id=users.id) AS posts,
+              (SELECT count(*)::int FROM follows f WHERE f.following_id=users.id) AS followers,
+              (SELECT count(*)::int FROM follows f WHERE f.follower_id=users.id) AS following
+       FROM users WHERE id=$1 AND NOT COALESCE(is_system,FALSE)`, [id])).rows[0];
+    if (!u) return res.status(404).json({ error: 'not_found' });
+    const [posts, reports, history, sanctions] = await Promise.all([
+      pool.query('SELECT id, kind, left(caption, 90) AS caption, media_path, created_at FROM posts WHERE user_id=$1 ORDER BY created_at DESC LIMIT 8', [id]),
+      pool.query("SELECT id, target_type, reason, status, priority, created_at FROM reports WHERE target_type='user' AND target_id=$1 ORDER BY created_at DESC LIMIT 8", [String(id)]),
+      pool.query("SELECT id, actor_username, action, details, created_at FROM admin_audit_log WHERE target_type='user' AND target_id=$1 ORDER BY created_at DESC LIMIT 20", [String(id)]),
+      pool.query('SELECT id, type, reason, is_active, created_at, expires_at, lifted_at FROM user_sanctions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 10', [id]),
+    ]);
+    res.json({ user: u, posts: posts.rows, reports: reports.rows, history: history.rows, sanctions: sanctions.rows });
   }));
   router.post('/users/:id/status', adminAuth, need('users.manage'), ah(async (req, res) => {
     const id = int(req.params.id, -1);
     const b = req.body || {};
-    if (!['active', 'disabled', 'banned'].includes(b.status)) return res.status(400).json({ error: 'invalid_status' });
+    const want = b.status;
+    if (!['active', 'disabled', 'banned', 'restricted'].includes(want)) return res.status(400).json({ error: 'invalid_status' });
     const reason = str(b.reason).trim().slice(0, 300);
-    const { rows } = await pool.query('SELECT id, username, is_founder, moderation_status FROM users WHERE id=$1', [id]);
+    const { rows } = await pool.query('SELECT id, username, is_founder, moderation_status, restricted_until FROM users WHERE id=$1 AND NOT COALESCE(is_system,FALSE)', [id]);
     const u = rows[0];
     if (!u) return res.status(404).json({ error: 'not_found' });
     if (u.is_founder) return res.status(403).json({ error: 'protected_account' });
+    const wasRestricted = !!(u.restricted_until && new Date(u.restricted_until) > new Date());
+
+    if (want === 'restricted') {
+      // Feature restriction: the account stays active and keeps its current sessions, but posting/uploading is paused.
+      const days = Math.min(Math.max(int(b.days, 7), 1), 365);
+      if (!reason) return res.status(400).json({ error: 'reason_required' });
+      await pool.query(
+        "UPDATE users SET restricted_until = now() + ($2 || ' days')::interval, restriction_reason=$3 WHERE id=$1",
+        [id, String(days), reason]);
+      await audit(req.admin, 'user.restricted', 'user', id, { username: u.username, days, reason }, req);
+      return res.json({ ok: true, status: 'restricted', restricted_until_days: days });
+    }
+
+    if (want === 'active') {
+      // Reactivate (or lift a restriction). Sessions issued before this moment stop working: the user signs in again.
+      const prev = u.moderation_status === 'active' && wasRestricted ? 'restricted' : u.moderation_status;
+      await pool.query(
+        "UPDATE users SET moderation_status='active', moderation_reason=NULL, suspended_until=NULL, moderated_at=now(), moderated_by=$2, restricted_until=NULL, restriction_reason=NULL, token_version=token_version+1 WHERE id=$1",
+        [id, req.admin.id]);
+      await audit(req.admin, prev === 'active' ? 'user.restriction_lifted' : 'user.reactivated', 'user', id,
+        { username: u.username, previous: prev, reason }, req);
+      return res.json({ ok: true, status: 'active', reactivated: prev !== 'active', login_required: true });
+    }
+
+    // Disable or ban: the account row and all its data stay in the database (never a delete).
+    if (!reason) return res.status(400).json({ error: 'reason_required' });
     await pool.query(
-      'UPDATE users SET moderation_status=$2, moderation_reason=$3, moderated_at=now(), moderated_by=$4 WHERE id=$1',
-      [id, b.status, b.status === 'active' ? null : (reason || null), req.admin.id]);
-    await audit(req.admin, 'user.status.' + b.status, 'user', id, { username: u.username, previous: u.moderation_status, reason }, req);
-    res.json({ ok: true });
+      "UPDATE users SET moderation_status=$2, moderation_reason=$3, moderated_at=now(), moderated_by=$4, suspended_until=NULL, restricted_until=NULL, restriction_reason=NULL, token_version=token_version+1 WHERE id=$1",
+      [id, want, reason, req.admin.id]);
+    await audit(req.admin, 'user.status.' + want, 'user', id, { username: u.username, previous: u.moderation_status, reason, sessions_invalidated: true }, req);
+    res.json({ ok: true, status: want });
   }));
   router.delete('/users/:id', adminAuth, need('users.delete'), ah(async (req, res) => {
     const id = int(req.params.id, -1);
@@ -740,6 +799,49 @@ function createAdmin({ pool, env = {}, jwtSecret, log = console, moderation = nu
     res.json(rows[0]);
   }));
 
+  // ---- SOCIA System Health (Self-Healing & Autonomous Monitoring) ----
+  const selfhealOf = req => (req.app.locals && req.app.locals.selfheal) || null;
+  router.get('/system-health', adminAuth, need('dashboard.view'), ah(async (req, res) => {
+    const engine = selfhealOf(req);
+    if (!engine) return res.status(503).json({ error: 'monitoring_unavailable' });
+    const snap = await engine.snapshot();
+    res.json({ ...snap, version: engine.state.version, previous_version: (snap.releases && snap.releases.previous) || null });
+  }));
+  router.post('/system-health/monitor', adminAuth, need('settings.manage'), ah(async (req, res) => {
+    const engine = selfhealOf(req); if (!engine) return res.status(503).json({ error: 'monitoring_unavailable' });
+    const metrics = await engine.monitorOnce();
+    await audit(req.admin, 'selfheal.monitor_tick', 'system', null, {}, req);
+    res.json({ ok: true, metrics });
+  }));
+  router.post('/system-health/actions/:action', adminAuth, need('settings.manage'), ah(async (req, res) => {
+    const engine = selfhealOf(req); if (!engine) return res.status(503).json({ error: 'monitoring_unavailable' });
+    const action = str(req.params.action);
+    if (!REPAIR_CATALOG[action]) return res.status(404).json({ error: 'unknown_action' });
+    const b = req.body || {};
+    if (str(b.confirm) !== 'RUN') return res.status(400).json({ error: 'confirm_required' });
+    const actor = 'admin:' + req.admin.username;
+    const result = await engine.manualRepair(action, actor, { resetCircuit: !!b.reset_circuit, requiresApproval: false, approvedBy: actor });
+    await audit(req.admin, 'selfheal.manual_' + action, 'system', action, { result_status: result && result.status, ok: !!(result && result.ok) }, req);
+    res.json(result);
+  }));
+  router.post('/system-health/approvals/:id', adminAuth, need('settings.manage'), ah(async (req, res) => {
+    const engine = selfhealOf(req); if (!engine) return res.status(503).json({ error: 'monitoring_unavailable' });
+    const id = int(req.params.id, 0); const decision = str((req.body || {}).decision);
+    if (!['approved', 'rejected'].includes(decision)) return res.status(400).json({ error: 'invalid_decision' });
+    const out = await engine.decideApproval(id, decision, 'admin:' + req.admin.username, str((req.body || {}).note).slice(0, 200));
+    if (!out) return res.status(404).json({ error: 'approval_not_found' });
+    await audit(req.admin, 'selfheal.approval_' + decision, 'system_approval', id, { action: out.approval.action }, req);
+    res.json(out);
+  }));
+  router.post('/system-health/reset-circuit', adminAuth, need('settings.manage'), ah(async (req, res) => {
+    const engine = selfhealOf(req); if (!engine) return res.status(503).json({ error: 'monitoring_unavailable' });
+    const action = str((req.body || {}).action);
+    if (!REPAIR_CATALOG[action]) return res.status(404).json({ error: 'unknown_action' });
+    await engine.resetCircuit(action, 'admin:' + req.admin.username);
+    await audit(req.admin, 'selfheal.circuit_reset', 'system', action, {}, req);
+    res.json({ ok: true });
+  }));
+
   async function bootstrapOwner() {
     const username = str(env.ADMIN_OWNER_USERNAME).trim().toLowerCase();
     const password = str(env.ADMIN_OWNER_PASSWORD);
@@ -758,7 +860,7 @@ function createAdmin({ pool, env = {}, jwtSecret, log = console, moderation = nu
     return rows[0];
   }
 
-  return { router, bootstrapOwner, ALL_PERMS, ROLE_PERMS, loadSettings, permsOf };
+  return { router, bootstrapOwner, ALL_PERMS, ROLE_PERMS, loadSettings, permsOf, adminAuth, need, audit };
 }
 
 module.exports = { createAdmin, ALL_PERMS, ROLE_PERMS, ROLES, SETTING_DEFAULTS, ECONOMY_KEYS, loadSettings };

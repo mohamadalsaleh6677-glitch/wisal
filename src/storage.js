@@ -11,10 +11,12 @@ const path = require('path');
 const EXT_BY_MIME = {
   'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp',
   'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/mp4': 'm4a', 'audio/webm': 'weba',
 };
 const MIME_BY_EXT = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4',
+  mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', m4a: 'audio/mp4', weba: 'audio/webm',
 };
 
 const MEDIA_NAME_RE = /^[A-Za-z0-9_-]{8,80}(\.[A-Za-z0-9]{1,8})?$/;
@@ -26,8 +28,15 @@ function detectMediaType(buf) {
   const head6 = buf.subarray(0, 6).toString('ascii');
   if (head6 === 'GIF87a' || head6 === 'GIF89a') return 'image/gif';
   if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  const riff = buf.subarray(0, 4).toString('ascii') === 'RIFF';
+  if (riff && buf.subarray(8, 12).toString('ascii') === 'WAVE') return 'audio/wav';
+  if (buf.subarray(0, 4).toString('ascii') === 'OggS') return 'audio/ogg';
+  if (buf.subarray(0, 4).toString('ascii') === 'fLaC') return null;
+  if (buf.subarray(0, 3).toString('ascii') === 'ID3') return 'audio/mpeg';
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x06) !== 0 && (buf[2] & 0xf0) !== 0xf0 && (buf[2] & 0xf0) !== 0x00) return 'audio/mpeg';
   if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = buf.subarray(8, 12).toString('ascii');
+    if (brand === 'M4A ' || brand === 'M4B ') return 'audio/mp4';
     return brand === 'qt  ' ? 'video/quicktime' : 'video/mp4';
   }
   if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return 'video/webm';
