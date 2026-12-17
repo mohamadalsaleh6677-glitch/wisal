@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#07060A">
+<meta name="theme-color" content="#050405">
 <meta name="robots" content="noindex, nofollow">
 <title>SOCIA ADMIN</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/admin/admin.css">
+<link rel="stylesheet" href="/admin/admin.css?v=__ASSET_V__">
 </head>
 <body>
 
@@ -85,6 +85,29 @@
           <div class="card"><h3 data-i18n="topPosts">أكثر المنشورات تفاعلًا</h3><p class="sub" data-i18n="topPostsSub">حسب عدد الإعجابات</p><div id="topPosts" class="list"></div></div>
           <div class="card"><h3 data-i18n="recentUsers">أحدث الحسابات</h3><p class="sub" data-i18n="recentUsersSub">آخر 5 تسجيلات</p><div id="recentUsers" class="list"></div></div>
         </div>
+      </section>
+
+      <!-- System Health (Self-Healing & Autonomous Monitoring) -->
+      <section class="sec" id="sec-system">
+        <div class="toolbar">
+          <button class="btn sm primary" id="sysRefresh" type="button" data-i18n="refresh">تحديث</button>
+          <span class="small muted" id="sysUpdated">—</span>
+          <span style="flex:1"></span>
+          <span class="pill" id="sysMonitorPill">—</span>
+        </div>
+        <div class="cards" id="sysCards"></div>
+        <div class="grid2">
+          <div class="card"><h3 data-i18n="sysServices">حالة الخدمات</h3><p class="sub" data-i18n="sysServicesSub">حالة حقيقية من محرك المراقبة</p><div class="list" id="sysServices"></div></div>
+          <div class="card"><h3 data-i18n="sysResources">موارد الخادم وقاعدة البيانات</h3><p class="sub" data-i18n="sysResourcesSub">آخر قياس فعلي</p><div id="sysResources"></div></div>
+        </div>
+        <div class="grid2">
+          <div class="card"><h3 data-i18n="sysReleases">الإصدار والنسخ الاحتياطي</h3><p class="sub" data-i18n="sysReleasesSub">الإصدار الحالي والسابق وآخر نسخة احتياطية</p><div id="sysReleases"></div></div>
+          <div class="card"><h3 data-i18n="sysAlerts">التنبيهات والموافقات</h3><p class="sub" data-i18n="sysAlertsSub">حالة قناة التنبيهات وآخر التنبيهات</p><div id="sysAlerts"></div></div>
+        </div>
+        <div class="card"><h3 data-i18n="sysIncidents">الحوادث المكتشفة</h3><p class="sub" data-i18n="sysIncidentsSub">أحدث المشكلات وحالة معالجتها</p><div class="list" id="sysIncidents"></div></div>
+        <div class="card"><h3 data-i18n="sysRepairs">سجل الإصلاحات التلقائية واليدوية</h3><p class="sub" data-i18n="sysRepairsSub">سجل زمني لكل إجراء ونتيجته</p><div class="list" id="sysRepairs"></div></div>
+        <div class="card"><h3 data-i18n="sysActions">إجراءات الاستجابة</h3><p class="sub" data-i18n="sysActionsSub">إجراءات محمية — تُسجَّل في سجل التدقيق</p><div class="row" id="sysActions" style="flex-wrap:wrap;gap:8px"></div><div id="sysCircuits" style="margin-top:10px"></div></div>
+        <div class="card"><h3 data-i18n="sysErrors">الأخطاء المتكررة والتشخيص</h3><p class="sub" data-i18n="sysErrorsSub">أخطاء مجمّعة (بدون بيانات حساسة) مع اقتراحات</p><div class="list" id="sysErrors"></div></div>
       </section>
 
       <!-- Users -->
@@ -300,7 +323,7 @@
 
 <div class="toast" id="toast"><span></span></div>
 
-<script src="/admin/admin-i18n.js" defer></script>
-<script src="/admin/admin.js" defer></script>
+<script src="/admin/admin-i18n.js?v=__ASSET_V__" defer></script>
+<script src="/admin/admin.js?v=__ASSET_V__" defer></script>
 </body>
 </html>

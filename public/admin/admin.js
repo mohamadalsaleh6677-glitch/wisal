@@ -12,7 +12,7 @@
   var t = function (k) { return (I18N[lang] && I18N[lang][k]) || I18N.ar[k] || k; };
 
   var token = null, ME = null, ALL_PERMS = [], ROLE_PERMS = {}, ROLES = [];
-  var cur = 'dashboard', contentTab = 'posts', pages = { users: 0, content: 0, audit: 0 };
+  var cur = 'dashboard', contentTab = 'posts', pages = { users: 0, content: 0, audit: 0 }, sysTimer = null;
   try { token = sessionStorage.getItem('socia_admin_token'); } catch (e) {}
   var can = function (p) { return ME && (ME.role === 'owner' || (ME.permissions || []).indexOf(p) >= 0); };
 
@@ -115,10 +115,12 @@
     settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.6 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.6-1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>',
     audit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M7 3h10a2 2 0 012 2v16l-3-2-3 2-3-2-3 2V5a2 2 0 012-2z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>',
     economy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1.2" fill="currentColor" stroke="none"/></svg>'
+,
+    system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>'
     ,moderation: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><path d="M9 11l2 2 4-4"/></svg>'
   };
   var NAV = [
-    { id: 'dashboard', perm: 'dashboard.view', key: 'navDashboard' }, { id: 'users', perm: 'users.view', key: 'navUsers' },
+    { id: 'dashboard', perm: 'dashboard.view', key: 'navDashboard' }, { id: 'system', perm: 'dashboard.view', key: 'navSystem' }, { id: 'users', perm: 'users.view', key: 'navUsers' },
     { id: 'content', perm: 'content.view', key: 'navContent' }, { id: 'moderation', perm: 'content.view', key: 'navModeration' }, { id: 'reports', perm: 'reports.view', key: 'navReports' },
     { id: 'communities', perm: 'communities.view', key: 'navCommunities' }, { id: 'admins', perm: 'admins.view', key: 'navAdmins' },
     { id: 'settings', perm: 'settings.view', key: 'navSettings' }, { id: 'audit', perm: 'audit.view', key: 'navAudit' },
@@ -134,6 +136,7 @@
     var def = NAV.filter(function (x) { return x.id === sec; })[0];
     if (!def || !can(def.perm)) sec = firstAllowed();
     cur = sec; renderNav(); renderSectionTitle();
+    if (sec !== 'system' && sysTimer) { clearInterval(sysTimer); sysTimer = null; }
     $$('.sec').forEach(function (s) { s.classList.toggle('on', s.id === 'sec-' + sec); });
     closeSide(); load(sec);
   }
@@ -165,6 +168,7 @@
   /* ---------------- loaders ---------------- */
   function load(sec) {
     if (sec === 'dashboard') loadDashboard();
+    else if (sec === 'system') loadSystem();
     else if (sec === 'users') loadUsers(true);
     else if (sec === 'content') loadContent(true);
     else if (sec === 'moderation') loadModeration();
@@ -734,6 +738,117 @@
   $('#btn2fa').addEventListener('click', openSecurity);
   $('#securityModal').addEventListener('click', function (e) { if (e.target === this) this.classList.remove('on'); });
   $('#adminModal').addEventListener('click', function (e) { if (e.target === this) this.classList.remove('on'); });
+
+  /* ---------------- System Health (self-healing & monitoring) ---------------- */
+  function sysPill(ok, label) { return '<span class="pill ' + (ok ? 'ok' : 'err') + '">' + esc(label || (ok ? t('sysOk') : t('sysBad'))) + '</span>'; }
+  function sysKV(k, v) { return '<div class="kv"><span>' + esc(t(k)) + '</span><b>' + v + '</b></div>'; }
+  function sysStateText(ok, onK, offK) { return '<span class="pill ' + (ok ? 'warn' : 'ok') + '">' + esc(t(ok ? onK : offK)) + '</span>'; }
+  function startSystemTimer() { if (!sysTimer) sysTimer = setInterval(function () { if (cur === 'system' && !document.hidden) api('/system-health').then(renderSystem).catch(function () {}); }, 10000); }
+  function loadSystem() {
+    api('/system-health').then(renderSystem).catch(apiErr);
+    startSystemTimer();
+  }
+  function renderSystem(d) {
+    var c = d.counts || {}, lm = d.last_metrics || {};
+    var up = $('#sysUpdated'); if (up) up.textContent = t('sysUpdated') + ' ' + dt(d.generated_at);
+    var mp = $('#sysMonitorPill');
+    if (mp) { mp.className = 'pill ' + (d.monitoring && d.monitoring.running ? 'ok' : 'warn'); mp.textContent = d.monitoring && d.monitoring.running ? t('sysMonitorOn') : t('sysMonitorOff'); }
+    var cards = [
+      [t('sysIncidentsOpen'), c.incidents_open, c.incidents_open ? 'err' : 'ok'],
+      [t('sysRepairsOk'), c.repairs_success, 'ok'], [t('sysRepairsFailed'), c.repairs_failed, c.repairs_failed ? 'err' : ''],
+      [t('sysAlertsPending'), c.alerts_pending, c.alerts_pending ? 'warn' : ''], [t('sysApprovalsPending'), c.approvals_pending, c.approvals_pending ? 'warn' : ''],
+      [t('sysCPU'), (lm.cpu_pct == null ? '—' : lm.cpu_pct + '%'), ''], [t('sysRAM'), (lm.mem_pct == null ? '—' : lm.mem_pct + '%'), '']
+    ];
+    $('#sysCards').innerHTML = cards.map(function (x) { return '<div class="stat ' + x[2] + '"><div class="k">' + esc(x[0]) + '</div><div class="v">' + esc(String(x[1] == null ? '—' : x[1])) + '</div></div>'; }).join('');
+    var svc = d.services || [];
+    $('#sysServices').innerHTML = svc.length ? svc.map(function (s) {
+      var badge = (s.name === 'external_monitor' && s.state === 'not_configured') ? '<span class="pill">' + esc(t('sysExtNotCfg')) + '</span>' : sysPill(!!s.ok);
+      return '<div class="item"><div class="grow"><div class="t">' + esc(s.name) + '</div><div class="m">' + esc(s.detail || '') + '</div></div>' + badge + '</div>';
+    }).join('') : '<div class="empty">' + esc(t('empty')) + '</div>';
+    var ext = d.external_monitor || {};
+    var extState = ext.state || (ext.configured ? 'no_heartbeat' : 'not_configured');
+    var extMap = { ok: ['sysExtOk', 'ok'], down: ['sysExtDown', 'err'], stale: ['sysExtStale', 'warn'], no_heartbeat: ['sysExtNoHb', 'warn'], error: ['sysExtErr', 'warn'], not_configured: ['sysExtNotCfg', ''] };
+    var extInfo = extMap[extState] || extMap.not_configured;
+    var extPill = '<span class="pill ' + extInfo[1] + '">' + esc(t(extInfo[0])) + '</span>' + (ext.last_heartbeat_at ? ' · ' + esc(String(ext.age_s == null ? '—' : ext.age_s) + 's') : '');
+    $('#sysResources').innerHTML =
+      sysKV('sysDB', (lm.db_ok === false ? sysPill(false, t('sysBad')) : sysPill(!!lm.db_ok, t('sysOk'))) + ' · ' + esc(lm.db_latency_ms == null ? '—' : lm.db_latency_ms + ' ms')) +
+      sysKV('sysDBConns', fmt(lm.db_connections)) + sysKV('sysDBSize', esc((lm.db_size_mb == null ? '—' : lm.db_size_mb) + ' MB')) +
+      sysKV('sysMem', esc((lm.mem_pct == null ? '—' : lm.mem_pct + '%') + ' · RSS ' + (lm.rss_mb == null ? '—' : lm.rss_mb) + ' MB')) +
+      sysKV('sysCPU', esc(lm.cpu_pct == null ? '—' : lm.cpu_pct + '%')) + sysKV('sysDisk', esc(lm.disk_pct == null ? '—' : lm.disk_pct + '%')) +
+      sysKV('sysLoopLag', esc(lm.loop_lag_ms == null ? '—' : lm.loop_lag_ms + ' ms')) +
+      sysKV('sysHTTP', esc((lm.req_total || 0) + ' req · ' + (lm.p95_ms || 0) + ' ms p95 · ' + Math.round((lm.error_rate || 0) * 100) + '% err')) +
+      sysKV('sysShedding', sysStateText(!!(d.shedding && d.shedding.active), 'sysSheddingOn', 'sysSheddingOff')) +
+      sysKV('sysSocket', esc((d.realtime && d.realtime.healthy ? t('sysOk') : t('sysBad')) + ' · ' + ((d.realtime && d.realtime.online) || 0))) +
+      sysKV('sysLastCheck', esc(d.monitoring && d.monitoring.last_tick_at ? dt(d.monitoring.last_tick_at) : '—')) +
+      sysKV('sysLastIncident', d.last_incident ? esc(d.last_incident.title) + ' · ' + esc(dt(d.last_incident.last_seen)) : esc(t('sysNone'))) +
+      sysKV('sysLastRepair', d.last_repair ? esc(d.last_repair.action) + ' · ' + esc(d.last_repair.status) + ' · ' + esc(dt(d.last_repair.started_at)) : esc(t('sysNone'))) +
+      sysKV('sysExternal', extPill) + (ext.last_heartbeat_at ? sysKV('sysExtLast', esc(dt(ext.last_heartbeat_at)) + ' · ' + esc((ext.latency_ms == null ? '—' : ext.latency_ms + ' ms'))) : '') +
+      (d.supervisor_state ? sysKV('sysSupervisor', esc(d.supervisor_state.status + ' · restarts ' + (d.supervisor_state.within_window || 0) + '/' + d.supervisor_state.max_restarts)) : '');
+    var rel = d.releases || {}, bk = d.backup || {};
+    $('#sysReleases').innerHTML =
+      sysKV('sysCurrentVer', esc(d.version || '—')) + sysKV('sysPrevVer', esc(d.previous_version || rel.previous || '—')) +
+      sysKV('sysReleaseTracked', esc(rel.current || '—')) + sysKV('sysBackupLatest', esc(bk.lastBackupAt || '—')) +
+      sysKV('sysBackupAge', bk.ageHours == null ? '—' : esc(bk.ageHours + ' h')) +
+      sysKV('sysBackupCount', fmt(bk.count)) + sysKV('sysBackupState', (bk.stale || !bk.exists) ? sysPill(false, t('sysBackupStale')) : sysPill(true, t('sysBackupFresh'))) +
+      (bk.hasChecksums ? '' : sysKV('sysBackupChecks', sysPill(false, t('sysNo'))));
+    var al = d.alerts || {}, list = d.alerts_list || [];
+    $('#sysAlerts').innerHTML =
+      sysKV('sysAlertChannel', esc(al.webhook_configured ? 'webhook + log' : 'local log')) +
+      sysKV('sysAlertsDelivered', fmt(al.delivered)) + sysKV('sysAlertsFailed', fmt(al.failed)) +
+      sysKV('sysAlertsLast', esc(al.lastAt || '—')) + (al.lastError ? sysKV('sysAlertsLastErr', esc(al.lastError)) : '') +
+      list.slice(0, 8).map(function (a) {
+        return '<div class="item"><div class="grow"><div class="t">' + esc(a.title) + '</div><div class="m">' + esc(a.event) + ' · ' + esc(dt(a.created_at)) + '</div></div><span class="pill ' + (a.status === 'delivered' ? 'ok' : a.status === 'failed' ? 'err' : 'warn') + '">' + esc(a.status) + '</span></div>';
+      }).join('');
+    var inc = d.incidents || [];
+    $('#sysIncidents').innerHTML = inc.length ? inc.map(function (x) {
+      var st = x.status === 'resolved' ? 'ok' : x.needs_human ? 'err' : 'warn';
+      return '<div class="item"><div class="grow"><div class="t">' + esc(x.title) + ' <span class="pill ' + st + '">' + esc(x.needs_human ? 'needs_human' : x.status) + '</span> <span class="pill">' + esc(x.severity) + '</span></div>' +
+        '<div class="m">' + esc(x.kind) + ' · ' + esc(dt(x.last_seen)) + ' · ×' + esc(x.occurrences) + ' · ' + esc(t('sysAttempts')) + ' ' + esc(x.repair_attempts) + (x.detail ? ' · ' + esc(String(x.detail).slice(0, 120)) : '') + '</div></div></div>';
+    }).join('') : '<div class="empty">' + esc(t('sysNone')) + '</div>';
+    var reps = d.repairs || [];
+    $('#sysRepairs').innerHTML = reps.length ? reps.map(function (r) {
+      var pc = r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'err' : 'warn';
+      var extra = r.detail && (r.detail.error || r.detail.reason) ? ' · ' + String(r.detail.error || r.detail.reason).slice(0, 140) : '';
+      return '<div class="item"><div class="grow"><div class="t">' + esc(r.action) + ' <span class="pill ' + pc + '">' + esc(r.status) + '</span></div>' +
+        '<div class="m">' + esc(r.actor) + ' · ' + esc(dt(r.started_at)) + esc(extra) + '</div></div></div>';
+    }).join('') : '<div class="empty">' + esc(t('sysNone')) + '</div>';
+    var canAct = can('settings.manage') || (ME && ME.role === 'owner');
+    var acts = [['db.reconnect', 'sysActDB'], ['realtime.recover', 'sysActRT'], ['notifications.retry', 'sysActNotif'], ['memory.shed_load', 'sysActShed'], ['release.rollback', 'sysActRollback']];
+    $('#sysActions').innerHTML = canAct ? acts.map(function (a) { return '<button class="btn sm ghost" type="button" data-sysact="' + a[0] + '">' + esc(t(a[1])) + '</button>'; }).join('') : '<span class="small muted">' + esc(t('sysNoPerm')) + '</span>';
+    var states = d.repair_state || [], pendingAp = (d.approvals || []).filter(function (a) { return a.status === 'pending'; });
+    $('#sysCircuits').innerHTML = (states.length ? states.map(function (sx) {
+      var open = sx.circuit_open_until && new Date(sx.circuit_open_until) > new Date();
+      return '<div class="kv"><span>' + esc(sx.action) + '</span><b>' + (open ? sysPill(false, t('sysCircuitOpen')) : sysPill(true, t('sysCircuitClosed'))) + ' · ' + esc(t('sysFails')) + ' ' + esc(sx.consecutive_failures) + (open && canAct ? ' <button class="btn sm ghost" type="button" data-resetcircuit="' + esc(sx.action) + '">' + esc(t('sysResetCircuit')) + '</button>' : '') + '</b></div>';
+    }).join('') : '') + pendingAp.map(function (a) {
+      return '<div class="kv"><span>' + esc(t('sysApproval')) + ' #' + esc(a.id) + ' · ' + esc(a.action) + '</span><b>' + (canAct ? '<button class="btn sm primary" type="button" data-approve="' + esc(a.id) + '" data-decision="approved">' + esc(t('sysApprove')) + '</button> <button class="btn sm ghost" type="button" data-approve="' + esc(a.id) + '" data-decision="rejected">' + esc(t('sysReject')) + '</button>' : esc(a.status)) + '</b></div>';
+    }).join('');
+    var errs = d.error_groups || [];
+    $('#sysErrors').innerHTML = errs.length ? errs.map(function (g) {
+      var dg = g.diagnosis || {};
+      return '<div class="item"><div class="grow"><div class="t">' + esc(dg.summary || g.signature) + ' <span class="pill">×' + esc(g.count) + '</span> <span class="pill ' + (dg.category === 'bug' ? 'err' : dg.category === 'transient' ? 'warn' : '') + '">' + esc(dg.category || 'unknown') + '</span></div>' +
+        '<div class="m" dir="ltr" style="text-align:start">' + esc(String(g.sample || '').slice(0, 160)) + '</div>' +
+        '<div class="m">' + esc((dg.suggestions || []).join(' • ')) + '</div></div></div>';
+    }).join('') : '<div class="empty">' + esc(t('sysNone')) + '</div>';
+    if (d.db_error) toast(d.db_error, true);
+  }
+  function sysAct(action) {
+    var label = { 'db.reconnect': t('sysActDB'), 'realtime.recover': t('sysActRT'), 'notifications.retry': t('sysActNotif'), 'memory.shed_load': t('sysActShed'), 'release.rollback': t('sysActRollback') }[action] || action;
+    askConfirm({ title: t('sysConfirmTitle'), text: t('sysConfirmText') + ' ' + label, ok: t('sysRun'), danger: action === 'release.rollback' }).then(function (r) {
+      if (!r) return;
+      api('/system-health/actions/' + encodeURIComponent(action), 'POST', { confirm: 'RUN' }).then(function (out) {
+        toast((out && out.ok ? t('sysActionOk') : t('sysActionFail')) + ' · ' + action, !(out && out.ok)); loadSystem();
+      }).catch(apiErr);
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-sysact]');
+    if (b) return sysAct(b.getAttribute('data-sysact'));
+    var ap = e.target.closest('[data-approve]');
+    if (ap) { api('/system-health/approvals/' + encodeURIComponent(ap.getAttribute('data-approve')), 'POST', { decision: ap.getAttribute('data-decision') }).then(function () { toast(t('saved')); loadSystem(); }).catch(apiErr); return; }
+    var rc = e.target.closest('[data-resetcircuit]');
+    if (rc) { api('/system-health/reset-circuit', 'POST', { action: rc.getAttribute('data-resetcircuit') }).then(function () { toast(t('saved')); loadSystem(); }).catch(apiErr); }
+  });
+  var sysRefreshBtn = $('#sysRefresh'); if (sysRefreshBtn) sysRefreshBtn.addEventListener('click', function () { api('/system-health/monitor', 'POST', {}).catch(function () {}).then(loadSystem); });
 
   /* ---------------- boot ---------------- */
   applyLang();
