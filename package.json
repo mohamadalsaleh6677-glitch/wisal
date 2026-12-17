@@ -9,7 +9,8 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
-    "pg": "^8.12.0"
+    "pg": "^8.12.0",
+    "socket.io": "^4.8.1"
   },
   "name": "socia-backend",
   "private": true,
@@ -23,5 +24,8 @@
     "test:report": "mkdir -p test-results && node --test --test-concurrency=1 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=test-results/junit.xml test/*.test.js"
   },
   "type": "commonjs",
-  "version": "1.0.0"
+  "version": "1.0.0",
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  }
 }

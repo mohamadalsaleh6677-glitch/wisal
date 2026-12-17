@@ -33,6 +33,9 @@ services:
     region: oregon                   # المنطقة الافتراضية
     healthCheckPath: /health         # Render ينتظر نجاح فحص الصحة قبل إعلان النشر
     autoDeployTrigger: commit        # إعادة نشر تلقائية عند كل تحديث على develop
+    # تشغيل الخدمة تحت مشرف العملية (supervisor.js) لـStaging فقط؛ Dockerfile وrender.yaml (الإنتاج) لا يُعدَّلان.
+    # المشرف يعيد تشغيل العملية المنهارة/المتجمدة بتراجع أسّي مع قاطع دائرة، ويكتب حالته لقسم System Health.
+    dockerCommand: node scripts/selfheal/start-supervised.js
     envVars:
       - key: NODE_ENV
         value: production
@@ -42,6 +45,8 @@ services:
         value: db                    # الوسائط تُخزَّن في القاعدة (لا قرص دائم في الخطة المجانية)
       - key: ECONOMY_ENABLED
         value: "false"               # إبقاء جميع الميزات المالية مغلقة
+      - key: MAX_UPLOAD_MB
+        value: "25"                  # حد آمن للرفع على الخطة المجانية (512MB RAM / قاعدة 1GB)
       - key: JWT_SECRET
         generateValue: true          # سر عشوائي يُولَّد داخل Render ولا يظهر في الملف
       # القيم التالية تُطلب عند إنشاء الـBlueprint وتُحفظ في لوحة Render فقط:
@@ -51,3 +56,14 @@ services:
         sync: false                  # اسم مستخدم مالك لوحة SOCIA ADMIN
       - key: ADMIN_OWNER_PASSWORD
         sync: false                  # كلمة مرور قوية (10 أحرف على الأقل)
+      # ---- الإصلاح الذاتي والمراقبة (Staging فقط) ----
+      - key: SOCIA_SUPERVISED
+        value: "1"                   # يسمح بإجراء service.restart عبر المشرف
+      - key: ALERT_WEBHOOK_URL
+        sync: false                  # رابط Webhook للتنبيهات (Discord/Slack/عام) — يُكتب في لوحة Render فقط
+      - key: ALERT_WEBHOOK_TOKEN
+        sync: false                  # توكن اختياري يُرسل كـ Authorization: Bearer
+      - key: ALERT_WEBHOOK_FORMAT
+        sync: false                  # discord أو slack أو اتركه فارغًا لـJSON عام
+      - key: EXTERNAL_MONITOR_TOKEN
+        sync: false                  # سر مشترك لنقطة نبضات المراقب الخارجي (/api/external-monitor/heartbeat)
