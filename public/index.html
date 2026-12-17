@@ -2,15 +2,16 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<meta name="app-version" content="__ASSET_V__">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#07060A">
+<meta name="theme-color" content="#050405">
 <meta name="description" content="سوشيا SOCIA — مساحتك الاجتماعية، بذكاء وبلا فوضى.">
 <title>سوشيا | SOCIA</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-<link rel="mask-icon" href="/icon.svg" color="#8B5CF6">
+<link rel="mask-icon" href="/icon.svg" color="#8E2148">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -29,12 +30,14 @@
 <link rel="apple-touch-startup-image" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="/splash-750x1334.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="preload" as="style" href="/styles.css">
-<link rel="preload" as="script" href="/app.js">
+<link rel="preload" as="style" href="/styles.css?v=__ASSET_V__">
+<link rel="preload" as="script" href="/app.js?v=__ASSET_V__">
 <link rel="preload" as="image" href="/logo.svg">
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <noscript><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet"></noscript>
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/styles.css?v=__ASSET_V__">
+<link rel="stylesheet" href="/chat-icon.css?v=__ASSET_V__">
+<link rel="stylesheet" href="/chat-v2.css?v=__ASSET_V__">
 </head>
 <body>
 
@@ -253,8 +256,8 @@
           <div class="ring"><span class="in"><span class="av" id="profAv">و</span></span></div>
           <div class="prof-stats">
             <div class="stat"><b id="stPosts">0</b><span data-i18n="profilePosts"></span></div>
-            <div class="stat"><b id="stFollowers">0</b><span data-i18n="profileFollowers"></span></div>
-            <div class="stat"><b id="stFollowing">0</b><span data-i18n="profileFollowing"></span></div>
+            <button class="stat stat-btn" type="button" data-follows="followers"><b id="stFollowers">0</b><span data-i18n="profileFollowers"></span></button>
+            <button class="stat stat-btn" type="button" data-follows="following"><b id="stFollowing">0</b><span data-i18n="profileFollowing"></span></button>
           </div>
         </div>
         <div class="prof-bio">
@@ -324,6 +327,16 @@
           <div class="set-lang">
             <button type="button" id="langAr">العربية</button>
             <button type="button" id="langEn">English</button>
+          </div>
+        </div>
+        <div class="set-row bub-row">
+          <div class="meta"><b data-i18n="setBubblesTitle"></b><span data-i18n="setBubblesDesc"></span></div>
+          <div class="bub-picks" id="bubPicks" role="radiogroup" data-i18n-aria="setBubblesTitle">
+            <button type="button" class="bub-pick" data-bub-pick="midnight" role="radio" aria-checked="false" data-i18n-aria="bubMidnight"><span class="bub-sw sw-midnight"></span></button>
+            <button type="button" class="bub-pick" data-bub-pick="wine" role="radio" aria-checked="false" data-i18n-aria="bubWine"><span class="bub-sw sw-wine"></span></button>
+            <button type="button" class="bub-pick" data-bub-pick="ocean" role="radio" aria-checked="false" data-i18n-aria="bubOcean"><span class="bub-sw sw-ocean"></span></button>
+            <button type="button" class="bub-pick" data-bub-pick="graphite" role="radio" aria-checked="false" data-i18n-aria="bubGraphite"><span class="bub-sw sw-graphite"></span></button>
+            <button type="button" class="bub-pick" data-bub-pick="rose" role="radio" aria-checked="false" data-i18n-aria="bubRose"><span class="bub-sw sw-rose"></span></button>
           </div>
         </div>
       </div>
@@ -408,7 +421,7 @@
 <!-- Notifications -->
 <div class="overlay" id="ov-notifs" role="dialog" aria-modal="true" aria-labelledby="notifsTitle">
   <div class="ovinner">
-    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="notifsTitle" data-i18n="notifsTitle"></h2></div>
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="notifsTitle" data-i18n="notifsTitle"></h2><button class="btn ghost sm" type="button" id="notifReadAll" data-i18n="notifsMarkAll"></button></div>
     <div class="ovbody">
       <div class="notif-filters chips" id="notifFilters">
         <button class="chip on" type="button" data-nf="all" data-i18n="notifsAll"></button>
@@ -605,6 +618,14 @@
           <li data-i18n="installAndroid3"></li>
         </ol>
       </div>
+      <div class="set-group" data-pgroup="desktop">
+        <div class="set-title"><span data-ic="globe"></span><span data-i18n="installDesktopTitle"></span></div>
+        <ol class="install-steps">
+          <li data-i18n="installDesktop1"></li>
+          <li data-i18n="installDesktop2"></li>
+          <li data-i18n="installDesktop3"></li>
+        </ol>
+      </div>
       <div class="set-group" data-pgroup="samsung">
         <div class="set-title"><span data-ic="phone"></span><span data-i18n="installSamsungTitle"></span></div>
         <ol class="install-steps">
@@ -679,6 +700,14 @@
 </div>
 
 <!-- Blocked accounts -->
+<div class="overlay" id="ov-follows" role="dialog" aria-modal="true" aria-labelledby="followsTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="followsTitle"></h2></div>
+    <div class="ovbody">
+      <div id="followsList" class="review-list"></div>
+    </div>
+  </div>
+</div>
 <div class="overlay" id="ov-blocked" role="dialog" aria-modal="true" aria-labelledby="blockedTitle">
   <div class="ovinner">
     <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="blockedTitle" data-i18n="setBlocked"></h2></div>
@@ -706,7 +735,10 @@
   </div>
 </div>
 
-<script src="/i18n.js" defer></script>
-<script src="/app.js" defer></script>
+<script src="/i18n.js?v=__ASSET_V__" defer></script>
+<script src="/app.js?v=__ASSET_V__" defer></script>
+<script src="/chat-icon.js?v=__ASSET_V__" defer></script>
+<script src="/socket.io/socket.io.js" defer></script>
+<script src="/chat-v2.js?v=__ASSET_V__" defer></script>
 </body>
 </html>

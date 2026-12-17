@@ -1,7 +1,8 @@
 /* SOCIA service worker — instant repeat visits (stale-while-revalidate shell) + offline fallback + push.
    API, media and the admin panel always go straight to the network and are never cached. */
-const C = 'socia-v6';
-const ASSETS = ['/', '/styles.css', '/i18n.js', '/app.js', '/logo.svg', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/manifest.webmanifest'];
+const V = '__ASSET_V__';
+const C = 'socia-' + V;
+const ASSETS = ['/', '/styles.css?v=' + V, '/chat-icon.css?v=' + V, '/chat-v2.css?v=' + V, '/i18n.js?v=' + V, '/app.js?v=' + V, '/chat-icon.js?v=' + V, '/chat-v2.js?v=' + V, '/logo.svg', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/manifest.webmanifest'];
 self.addEventListener('install', e => {
   self.skipWaiting();
   e.waitUntil(caches.open(C).then(c => Promise.all(ASSETS.map(u => c.add(u).catch(() => null)))).catch(() => {}));

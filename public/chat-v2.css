@@ -1,0 +1,214 @@
+/* ==========================================================================
+   SOCIA — realtime chat v2 (instant messages, receipts, attachments, groups, WebRTC calls)
+   Additive layer on top of styles.css; every new element is prefixed cv- and every
+   existing look (bubbles, chat bar, thread rows) is reused via the app's own classes.
+   ========================================================================== */
+
+/* ---------- chat bar: attach / mic / audio + video call buttons ---------- */
+.cv-tool{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none;
+  background:var(--surface-2);border:1px solid var(--line);color:var(--mut);transition:background .2s,color .2s,border-color .2s,transform .15s var(--ease)}
+.cv-tool:hover{color:var(--gold-2);border-color:var(--gold-line)}
+.cv-tool:active{transform:scale(.92)}
+.cv-tool svg{width:18px;height:18px}
+.cv-tool.cv-on{background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.45);color:#FECDD3}
+.cv-tool.cv-rec-on{background:rgba(251,113,133,.2);border-color:rgba(251,113,133,.55);color:#FECDD3;animation:cvpulse 1.2s infinite}
+@keyframes cvpulse{0%,100%{box-shadow:0 0 0 0 rgba(251,113,133,.35)}50%{box-shadow:0 0 0 6px rgba(251,113,133,0)}}
+.cv-hide{display:none!important}
+.chatbar.cv-rec .cv-text{display:none}
+.cv-recbar{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:44px;padding:0 12px;border-radius:99px;background:rgba(251,113,133,.1);border:1px solid rgba(251,113,133,.35);color:#FECDD3;font-size:13.5px;font-weight:700}
+.cv-recbar .cv-dot{width:9px;height:9px;border-radius:50%;background:#FB7185;animation:cvpulse 1.1s infinite;flex:none}
+.cv-recbar .cv-time{font-variant-numeric:tabular-nums;margin-inline-start:auto}
+.cv-recbar button{color:#FECDD3;font-size:12.5px;font-weight:800;padding:6px 8px;border-radius:99px}
+.cv-recbar button:hover{background:rgba(251,113,133,.18)}
+
+/* ---------- bubbles with media, receipts, replies, delete ---------- */
+.cv-row{display:flex;flex-direction:column;max-width:82%;animation:rise .25s var(--ease)}
+.cv-row.me{align-self:flex-end;align-items:flex-end}
+.cv-row.them{align-self:flex-start;align-items:flex-start}
+.cv-row .bub{max-width:100%;position:relative}
+.cv-row .bub.cv-media-bub{padding:6px;overflow:hidden}
+.cv-row .bub.cv-deleted{opacity:.72;font-style:italic}
+.cv-row .bub.cv-mid{align-self:center}
+.cv-from{font-size:11px;font-weight:800;color:var(--gold-2);margin:0 6px 3px}
+.cv-meta{display:flex;align-items:center;gap:5px;margin:3px 4px 0;font-size:10.5px;color:var(--faint);line-height:1.2}
+.cv-row.me .cv-meta{justify-content:flex-end}
+.cv-ticks{display:inline-flex;align-items:center;letter-spacing:-3px}
+.cv-ticks svg{width:15px;height:15px}
+.cv-ticks.read{color:#7DD3FC}
+.cv-ticks.delivered{color:var(--mut)}
+.cv-reply{display:flex;flex-direction:column;gap:1px;margin:0 0 6px;padding:5px 9px;border-inline-start:2.5px solid var(--gold);border-radius:8px;background:rgba(0,0,0,.22);font-size:11.5px;line-height:1.5;max-width:100%}
+.cv-reply b{color:var(--gold-2);font-size:11px;font-weight:800}
+.cv-reply span{color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.cv-body{white-space:pre-wrap;word-break:break-word}
+.cv-img{display:block;width:100%;max-width:280px;max-height:320px;object-fit:cover;border-radius:13px;background:#120E1C;cursor:zoom-in}
+.cv-vid{display:block;width:100%;max-width:300px;max-height:340px;border-radius:13px;background:#000}
+.cv-audio{display:block;width:min(260px,70vw);height:38px;margin:2px 0}
+.cv-file{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:13px;background:rgba(0,0,0,.22);min-width:190px;max-width:280px;text-decoration:none;color:inherit}
+.cv-file .cv-fic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:var(--surface-2);border:1px solid var(--line);color:var(--gold-2);flex:none}
+.cv-file .cv-fic svg{width:18px;height:18px}
+.cv-file .cv-fmeta{min-width:0;flex:1;line-height:1.4}
+.cv-file .cv-fmeta b{display:block;font-size:12.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv-file .cv-fmeta span{display:block;font-size:11px;color:var(--mut)}
+.cv-cap{padding:6px 8px 2px;font-size:14px;line-height:1.6}
+.cv-act{display:flex;gap:2px;margin-top:2px}
+.cv-act button{font-size:11.5px;font-weight:700;color:var(--mut);padding:4px 8px;border-radius:99px}
+.cv-act button:hover{background:rgba(255,255,255,.06);color:var(--txt)}
+.cv-typing{align-self:flex-start;display:flex;align-items:center;gap:6px;padding:7px 13px;border-radius:18px;background:var(--surface-2);border:1px solid var(--line);font-size:12px;color:var(--mut)}
+.cv-typing i{width:5px;height:5px;border-radius:50%;background:var(--mut);display:inline-block;animation:cvbounce 1s infinite}
+.cv-typing i:nth-child(2){animation-delay:.15s}
+.cv-typing i:nth-child(3){animation-delay:.3s}
+@keyframes cvbounce{0%,80%,100%{transform:translateY(0);opacity:.5}40%{transform:translateY(-4px);opacity:1}}
+
+/* reply preview strip above the chat bar */
+.cv-replybar{display:flex;align-items:center;gap:10px;margin:0 12px 6px;padding:7px 10px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);border-inline-start:3px solid var(--gold);font-size:12.5px;color:var(--mut)}
+.cv-replybar .cv-rb-meta{min-width:0;flex:1;line-height:1.45}
+.cv-replybar b{display:block;color:var(--gold-2);font-size:11.5px}
+.cv-replybar span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv-replybar button{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:var(--mut);flex:none}
+.cv-replybar button:hover{background:rgba(255,255,255,.07);color:#fff}
+.cv-replybar button svg{width:14px;height:14px}
+
+/* ---------- messages overlay: header actions, sections, unread, groups ---------- */
+.cv-hbtn{position:relative;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:var(--txt);flex:none;transition:background .2s}
+.cv-hbtn:hover{background:rgba(255,255,255,.06)}
+.cv-hbtn:active{transform:scale(.94)}
+.cv-hbtn svg{width:22px;height:22px}
+.cv-hbtn .cv-dot{position:absolute;top:8px;inset-inline-end:8px;min-width:16px;height:16px;padding:0 4px;border-radius:99px;background:#FB7185;color:#fff;font-size:10px;font-weight:800;display:grid;place-items:center;border:1.5px solid var(--bg)}
+.cv-dot.hidden{display:none}
+.cv-sec{display:flex;align-items:center;justify-content:space-between;margin:12px 6px 4px;font-size:11.5px;font-weight:800;color:var(--faint);letter-spacing:.04em;text-transform:uppercase}
+.cv-thread{position:relative}
+.cv-thread .cv-av{width:48px;height:48px;font-size:17px;flex:none;position:relative;display:grid;place-items:center;border-radius:50%;color:#fff;font-weight:800;overflow:hidden}
+.cv-thread .cv-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cv-thread .cv-av.grp{background:linear-gradient(160deg,#2A1322,#160B14)!important;border:1px solid var(--gold-line);color:var(--gold-2)}
+.cv-thread .cv-av.grp svg{width:24px;height:24px}
+.cv-thread .cv-prev{display:flex;align-items:center;gap:5px}
+.cv-thread .cv-prev svg{width:13px;height:13px;flex:none;color:var(--mut)}
+.cv-thread.unread .mn{color:#fff}
+.cv-thread.unread .mp{color:var(--txt);font-weight:700}
+.cv-unread{min-width:20px;height:20px;padding:0 6px;border-radius:99px;background:var(--grad-violet);color:#fff;font-size:11px;font-weight:800;display:grid;place-items:center;flex:none;box-shadow:0 0 10px rgba(142,33,72,.5)}
+.cv-rowbtn{display:flex;align-items:center;gap:10px;width:100%;padding:10px 10px;border-radius:16px;text-align:start;transition:background .2s}
+.cv-rowbtn:hover{background:rgba(255,255,255,.04)}
+.cv-rowbtn .cv-ric{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:var(--surface-2);border:1px solid var(--line);color:var(--gold-2);flex:none}
+.cv-rowbtn .cv-ric svg{width:20px;height:20px}
+.cv-rowbtn .cv-rmeta{flex:1;min-width:0;line-height:1.45}
+.cv-rowbtn .cv-rmeta b{display:block;font-size:14px;font-weight:800}
+.cv-rowbtn .cv-rmeta span{display:block;font-size:12px;color:var(--mut)}
+
+/* ---------- call log ---------- */
+.cv-callrow{display:flex;align-items:center;gap:12px;padding:10px 8px;border-radius:16px}
+.cv-callrow:hover{background:rgba(255,255,255,.03)}
+.cv-callrow .cv-av{width:44px;height:44px;font-size:15px}
+.cv-callrow .cv-cmeta{flex:1;min-width:0;line-height:1.45}
+.cv-callrow .cv-cmeta b{display:block;font-size:14px;font-weight:800}
+.cv-callrow .cv-cmeta span{display:block;font-size:12px;color:var(--mut)}
+.cv-callrow.missed .cv-cmeta span{color:#FDA4AF}
+.cv-callrow .cv-kic{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--surface-2);border:1px solid var(--line);color:var(--gold-2)}
+.cv-callrow.missed .cv-kic{color:#FDA4AF;border-color:rgba(251,113,133,.35);background:rgba(251,113,133,.08)}
+.cv-callrow .cv-kic svg{width:17px;height:17px}
+.cv-callrow .cv-callbtn{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--grad-violet);color:#fff}
+.cv-callrow .cv-callbtn svg{width:18px;height:18px}
+
+/* ---------- pickers / member lists (injected sheets) ---------- */
+.cv-sheet .cv-body{display:flex;flex-direction:column;gap:10px;padding-bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+.cv-pick{display:flex;align-items:center;gap:11px;padding:9px 8px;border-radius:14px;width:100%;text-align:start}
+.cv-pick:hover{background:rgba(255,255,255,.04)}
+.cv-pick .av{width:42px;height:42px;font-size:14px;flex:none}
+.cv-pick .meta{flex:1;min-width:0;line-height:1.4}
+.cv-pick .meta b{display:block;font-size:14px;font-weight:800}
+.cv-pick .meta span{display:block;font-size:12px;color:var(--mut)}
+.cv-check{width:24px;height:24px;border-radius:50%;border:2px solid var(--line-2);display:grid;place-items:center;flex:none;color:#fff}
+.cv-check svg{width:14px;height:14px;display:none}
+.cv-pick.on .cv-check{background:var(--grad-violet);border-color:transparent}
+.cv-pick.on .cv-check svg{display:block}
+.cv-mem{display:flex;align-items:center;gap:10px;padding:8px 6px}
+.cv-mem .av{width:40px;height:40px;font-size:13px;flex:none}
+.cv-mem .meta{flex:1;min-width:0;line-height:1.4}
+.cv-mem .meta b{display:block;font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv-mem .meta span{display:block;font-size:11.5px;color:var(--mut)}
+.cv-mem .cv-role{font-size:10.5px;font-weight:800;padding:3px 8px;border-radius:99px;background:var(--gold-soft);color:var(--gold-2);border:1px solid var(--gold-line);flex:none}
+.cv-mem .cv-x{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:var(--mut);flex:none}
+.cv-mem .cv-x:hover{background:rgba(251,113,133,.15);color:#FECDD3}
+.cv-mem .cv-x svg{width:14px;height:14px}
+.cv-actions{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+
+/* ---------- call overlay ---------- */
+#cvCall{position:fixed;inset:0;z-index:90;display:none;flex-direction:column;background:radial-gradient(700px 520px at 50% 0%,rgba(142,33,72,.25),transparent 65%),#0B0912;color:#fff}
+#cvCall.on{display:flex}
+.cv-call-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#cvRemoteVid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;display:none}
+#cvCall.video.live #cvRemoteVid{display:block}
+#cvLocalVid{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));inset-inline-end:14px;width:104px;height:150px;object-fit:cover;border-radius:16px;border:1px solid rgba(255,255,255,.18);background:#000;display:none;z-index:2;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+#cvCall.video #cvLocalVid{display:block}
+.cv-call-info{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;padding:24px}
+#cvCall.video.live .cv-call-info{position:absolute;top:calc(16px + env(safe-area-inset-top,0px));inset-inline-start:0;inset-inline-end:0;padding:0 16px;align-items:flex-start;text-align:start;pointer-events:none}
+#cvCall.video.live .cv-call-info .av{display:none}
+.cv-call-av{width:96px;height:96px;font-size:34px;font-weight:800;border-radius:50%;display:grid;place-items:center;background:linear-gradient(160deg,#2B2440,#141020);border:1px solid var(--line-2);overflow:hidden;position:relative}
+.cv-call-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cv-ring .cv-call-av{animation:cvring 1.4s infinite}
+@keyframes cvring{0%{box-shadow:0 0 0 0 rgba(231,194,125,.45)}70%{box-shadow:0 0 0 24px rgba(231,194,125,0)}100%{box-shadow:0 0 0 0 rgba(231,194,125,0)}}
+.cv-call-name{font-size:20px;font-weight:900;letter-spacing:-.01em;text-shadow:0 2px 12px rgba(0,0,0,.6)}
+.cv-call-status{font-size:13.5px;color:#CFC7E6;font-weight:700;text-shadow:0 2px 10px rgba(0,0,0,.6)}
+.cv-call-note{font-size:11.5px;color:var(--mut);max-width:300px;line-height:1.7}
+.cv-call-ctrls{display:flex;align-items:center;justify-content:center;gap:18px;padding:18px 16px calc(26px + env(safe-area-inset-bottom,0px));flex:none}
+.cv-cbtn{width:60px;height:60px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.14);color:#fff;transition:transform .15s var(--ease),background .2s}
+.cv-cbtn:active{transform:scale(.92)}
+.cv-cbtn svg{width:25px;height:25px}
+.cv-cbtn.cv-off{background:#fff;color:#1A1328}
+.cv-cbtn.cv-end{background:#E11D48;border-color:transparent;box-shadow:0 8px 26px rgba(225,29,72,.45)}
+.cv-cbtn.cv-acc{background:#10B981;border-color:transparent;box-shadow:0 8px 26px rgba(16,185,129,.4)}
+.cv-cbtn.cv-dec{background:#E11D48;border-color:transparent}
+.cv-cbtn.cv-none{background:transparent;border-color:transparent;pointer-events:none;opacity:0}
+.cv-cbtn.hidden{display:none}
+#cvCall .cv-remote-audio{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+
+/* image lightbox (viewing a chat photo full size) */
+#cvView{position:fixed;inset:0;z-index:95;display:none;align-items:center;justify-content:center;background:rgba(4,3,8,.92);padding:20px}
+#cvView.on{display:flex}
+#cvView img,#cvView video{max-width:100%;max-height:88dvh;border-radius:14px}
+#cvView button{position:absolute;top:calc(16px + env(safe-area-inset-top,0px));inset-inline-end:16px;width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:grid;place-items:center}
+#cvView button svg{width:18px;height:18px}
+
+@media (max-width:380px){
+  .cv-tool{width:36px;height:36px}
+  .cv-row{max-width:88%}
+  .cv-cbtn{width:54px;height:54px}
+  .cv-call-ctrls{gap:12px}
+}
+@media (prefers-reduced-motion:reduce){
+  .cv-tool:active,.cv-cbtn:active{transform:none}
+  .cv-row{animation:none}
+  .cv-tool.cv-rec-on,.cv-recbar .cv-dot,.cv-ring .cv-call-av{animation:none}
+}
+
+/* audio-only live call: the remote <video> element stays in the DOM as a 1px audio sink */
+#cvCall.audio.live #cvRemoteVid{display:block;position:absolute;inset:auto;width:1px;height:1px;opacity:0;pointer-events:none}
+#cvCall.video.live #cvRemoteVid{display:block}
+#cvCall.live .cv-call-status{color:#86EFAC}
+.cv-call-time{font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:.04em;min-height:20px}
+
+/* while recording: hide the text field, send, attach and audio-call buttons; keep mic + recorder bar */
+.chatbar.cv-rec .cv-text,.chatbar.cv-rec .send,.chatbar.cv-rec #cvAttach,.chatbar.cv-rec #cvCallAudio{display:none}
+
+/* groups: '+' badge on the new-group header button */
+#cvNewGroup{position:relative}
+#cvNewGroup svg{width:21px;height:21px}
+#cvNewGroup span{pointer-events:none}
+
+/* group info / new group / call-log overlays reuse .overlay/.ovinner/.ovhead/.ovbody from styles.css,
+   but must stack ABOVE the messages+chat overlays (.overlay.stacked has z-index 66) and below the call screen (90) */
+#cvGroup,#cvGroupNew,#cvCalls{z-index:70}
+#cvGroup .cv-mem{padding:8px 4px}
+#cvGroupAddList .cv-pick{padding:7px 4px}
+#cvGroupRenameRow .input{padding:10px 12px;font-size:14px}
+#cvCalls .ovbody,#cvGroupNew .ovbody,#cvGroup .ovbody{padding-top:10px}
+#cvGroupNew .searchbar{position:relative}
+.cv-sheet .cv-rowbtn{background:var(--surface-2);border:1px solid var(--line)}
+
+/* tighter composer on narrow phones so the text field keeps room next to the 4 round tools */
+@media (max-width:430px){
+  .chatbar{gap:6px;padding-inline:8px}
+  .cv-tool{width:36px;height:36px}
+  .cv-tool svg{width:17px;height:17px}
+  .chatbar .send{width:38px;height:38px}
+  .chatbar input{height:40px;padding:0 12px;font-size:14px}
+}

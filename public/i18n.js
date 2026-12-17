@@ -92,6 +92,8 @@ window.SOCIA_I18N = {
     setPrivacySaved: "حُدّثت إعدادات الخصوصية", setPrivacyError: "تعذّر تحديث إعدادات الخصوصية.",
     setAppearance: "اللغة والمظهر", setLanguage: "لغة التطبيق", setArabic: "العربية", setEnglish: "English",
     setDarkAlways: "الوضع الداكن الفاخر مفعّل دائمًا.",
+    setBubblesTitle: "ألوان فقاعات المحادثة", setBubblesDesc: "اختيار شخصي لك فقط، لا يغيّر ما يراه الطرف الآخر.",
+    bubMidnight: "ليلي", bubWine: "خمري", bubOcean: "محيطي", bubGraphite: "رمادي", bubRose: "وردي هادئ", bubSaved: "تم حفظ لون فقاعاتك",
     setSecurity: "الأمان", setSecurityNote: "جلستك محمية. لا تشارك رمز الدخول مع أحد.", setLogout: "تسجيل الخروج",
     setAbout: "حول", setAboutText: "سوشيا — مساحتك الاجتماعية، بذكاء وبلا فوضى.", setVersion: "الإصدار 1.0.0",
     // create
@@ -105,6 +107,7 @@ window.SOCIA_I18N = {
     createNeed: "أضف صورة أو فيديو أو اكتب تعليقًا أولًا.", createVideoBadge: "فيديو · ريلز",
     // notifications
     notifsTitle: "الإشعارات", notifsAll: "الكل", notifsLikes: "إعجابات", notifsComments: "تعليقات",
+    notifsMarkAll: "تحديد الكل كمقروء", notifsMarkedToast: "تم تحديد الإشعارات كمقروءة", notifNewBadge: "جديد",
     notifsFollows: "متابعات", notifsMsgs: "رسائل",
     notifLike: "أعجب بمنشورك", notifComment: "علّق على منشورك", notifFollow: "بدأ بمتابعتك",
     notifMessage: "أرسل لك رسالة", notifFollowRequest: "طلب متابعتك", notifFollowAccept: "قبل طلب متابعتك",
@@ -136,7 +139,9 @@ window.SOCIA_I18N = {
     railPeople: "أشخاص مقترحون", railTopics: "وسوم رائجة", railMore: "استكشف المزيد",
     errUnsupportedFile: "الملف غير مدعوم. اختر صورة أو فيديو.",
     followProfileToast: "تابع {u} من صفجه الشخصي",
-    menuShareProfile: "مشاركة الحساب", menuMessage: "إرسال رسالة"
+    menuShareProfile: "مشاركة الحساب", menuMessage: "إرسال رسالة",
+    commentDelete: "حذف التعليق", commentDeletedToast: "تم حذف التعليق", commentDeleteFail: "تعذر حذف التعليق",
+    followsFollowersTitle: "المتابِعون", followsFollowingTitle: "يتابع", followsEmpty: "لا أحد هنا بعد",
   },
   en: {
     brandTag: "Your social space — smarter, calmer, yours.",
@@ -222,6 +227,8 @@ window.SOCIA_I18N = {
     setPrivacySaved: "Privacy settings updated", setPrivacyError: "Couldn't update privacy settings.",
     setAppearance: "Language & appearance", setLanguage: "App language", setArabic: "العربية", setEnglish: "English",
     setDarkAlways: "Luxury dark mode is always on.",
+    setBubblesTitle: "Chat bubble colors", setBubblesDesc: "A personal choice for you only — it doesn't change what others see.",
+    bubMidnight: "Midnight", bubWine: "Wine", bubOcean: "Ocean", bubGraphite: "Graphite", bubRose: "Soft rose", bubSaved: "Your bubble color is saved",
     setSecurity: "Security", setSecurityNote: "Your session is protected. Never share your sign-in token.", setLogout: "Log out",
     setAbout: "About", setAboutText: "SOCIA — your social space, smarter and calmer.", setVersion: "Version 1.0.0",
     createTitle: "Create", createPost: "Post", createStory: "Story",
@@ -233,6 +240,7 @@ window.SOCIA_I18N = {
     createSuccess: "Your post is live ✨", createStorySuccess: "Your story is live ✨", createError: "Couldn't publish. Try again.",
     createNeed: "Add a photo, video or caption first.", createVideoBadge: "Video · Reel",
     notifsTitle: "Notifications", notifsAll: "All", notifsLikes: "Likes", notifsComments: "Comments",
+    notifsMarkAll: "Mark all as read", notifsMarkedToast: "Notifications marked as read", notifNewBadge: "New",
     notifsFollows: "Follows", notifsMsgs: "Messages",
     notifLike: "liked your post", notifComment: "commented on your post", notifFollow: "started following you",
     notifMessage: "sent you a message", notifFollowRequest: "requested to follow you", notifFollowAccept: "accepted your follow request",
@@ -261,7 +269,9 @@ window.SOCIA_I18N = {
     railPeople: "Suggested people", railTopics: "Trending tags", railMore: "Explore more",
     errUnsupportedFile: "Unsupported file. Choose a photo or video.",
     followProfileToast: "Follow {u} from their profile",
-    menuShareProfile: "Share profile", menuMessage: "Send message"
+    menuShareProfile: "Share profile", menuMessage: "Send message",
+    commentDelete: "Delete comment", commentDeletedToast: "Comment deleted", commentDeleteFail: "Could not delete the comment",
+    followsFollowersTitle: "Followers", followsFollowingTitle: "Following", followsEmpty: "Nobody here yet"
   }
 };
 
@@ -286,6 +296,11 @@ Object.assign(window.SOCIA_I18N.ar, {
   installSamsungHint: "أنت على Samsung Internet — استخدم القائمة ☰ ← «إضافة صفحة إلى» ← «الشاشة الرئيسية»، أو زر «تثبيت الآن» إن ظهر:",
   installAlready: "التطبيق مثبّت ويعمل الآن بواجهة مستقلة ✔", installNow: "تثبيت الآن",
   installIosHint: "أنت على iPhone/iPad — اتبع خطوات Safari أدناه:", installAndroidHint: "اتبع الخطوات أدناه للتثبيت:",
+  installDesktopTitle: "على Windows وMac (Google Chrome أو Microsoft Edge)",
+  installDesktop1: "اضغط أيقونة التثبيت في شريط العنوان (شاشة صغيرة بداخلها سهم)، أو افتح قائمة المتصفح ⋮ / ⋯ ثم «تحويل إلى تطبيق» (Cast, save and share ← Install page as app).",
+  installDesktop2: "اختر «تثبيت SOCIA» أو «Install app» ثم أكّد.",
+  installDesktop3: "تفتح SOCIA كنافذة مستقلة بدون شريط عنوان، ويمكنك تثبيتها على شريط المهام (Windows) أو الـ Dock (Mac).",
+  installDesktopHint: "أنت على الكمبيوتر — ثبّت SOCIA من Chrome أو Edge عبر خطوات التثبيت أدناه:",
   setMoreTitle: "المزيد", setInstallDesc: "خطوات بسيطة لإضافته إلى الشاشة الرئيسية", setComing: "الميزات القادمة (قريبًا)", setComingDesc: "SOCIA VIP وPRO وBusiness والمحفظة — قريبًا",
   comingTitle: "الميزات القادمة", comingSub: "ميزات قادمة من SOCIA — جميعها بعنصر «قريبًا» ولا يوجد أي دفع أو اشتراك مفعّل حاليًا.",
   comingSoon: "قريبًا", comingNotice: "الميزات المالية مغلقة حاليًا: لا اشتراكات، لا مشتريات، لا أرصدة، ولا سحب.",
@@ -351,6 +366,11 @@ Object.assign(window.SOCIA_I18N.en, {
   installSamsungHint: "You are on Samsung Internet — use menu ☰ → “Add page to” → “Home screen”, or the “Install now” button if shown:",
   installAlready: "The app is installed and running standalone ✔", installNow: "Install now",
   installIosHint: "You are on iPhone/iPad — follow the Safari steps below:", installAndroidHint: "Follow the steps below to install:",
+  installDesktopTitle: "On Windows & Mac (Google Chrome or Microsoft Edge)",
+  installDesktop1: "Click the install icon in the address bar (a small screen with an arrow), or open the browser menu ⋮ / ⋯ → Cast, save and share → Install page as app.",
+  installDesktop2: "Choose “Install SOCIA” / “Install app” and confirm.",
+  installDesktop3: "SOCIA opens as its own standalone window without an address bar; pin it to the taskbar (Windows) or keep it in the Dock (Mac).",
+  installDesktopHint: "You are on a computer — install SOCIA from Chrome or Edge with the steps below:",
   setMoreTitle: "More", setInstallDesc: "Simple steps to add SOCIA to your Home Screen", setComing: "Upcoming features (coming soon)", setComingDesc: "SOCIA VIP, PRO, Business and Wallet — coming soon",
   comingTitle: "Upcoming features", comingSub: "Planned SOCIA features — all marked “coming soon”; no payments or subscriptions are active.",
   comingSoon: "Coming soon", comingNotice: "Financial features are currently disabled: no subscriptions, purchases, balances or payouts.",
@@ -395,3 +415,115 @@ Object.assign(window.SOCIA_I18N.en, {
   followRequested: "Requested", followAccepted: "Follow request accepted ✔", followRejected: "Follow request rejected", followFail: "Could not complete the request", notifFollowRequested: "requested to follow you (private account)",
   errFeatureRestricted: "Some posting features are temporarily restricted on your account.",
 });
+
+/* ---------- conversation icon (per-user, slice 2A) ---------- */
+Object.assign(window.SOCIA_I18N.ar, {
+  ciTitle: "أيقونة المحادثة", ciEditAria: "تغيير أيقونة هذه المحادثة",
+  ciNote: "اختر شكلًا يميّز هذه المحادثة عندك أنت فقط. اختيارك محفوظ في حسابك ولا يراه الطرف الآخر ولا يتغيّر عنده شيء.",
+  ciDefaultLabel: "الافتراضي", ciPreviewLabel: "المعاينة",
+  ciPrevDefault: "الصورة الافتراضية للحساب", ciPreviewPreset: "أيقونة جاهزة — معاينة قبل الحفظ", ciPreviewPhoto: "صورتك المحفوظة لهذه المحادثة", ciPreviewUnsaved: "صورتك الجديدة — معاينة قبل الحفظ",
+  ciChoosePreset: "أيقونات جاهزة", ciPhoto: "صورة من الجهاز",
+  ciPhotoHint: "صور فقط حتى 2 ميغابايت. تُفتح منتقي صور النظام دون منح وصول كامل لمكتبة الصور، ولا تُحفظ الصورة إلا بعد الضغط على «حفظ».",
+  ciReset: "العودة للافتراضي", ciSave: "حفظ الأيقونة", ciUploading: "جارٍ الحفظ…",
+  ciSaved: "تم حفظ أيقونتك لهذه المحادثة ✔", ciResetDone: "رجعت الأيقونة للافتراضي في هذه المحادثة",
+  ciErr: "تعذّر حفظ الأيقونة. حاول مرة أخرى.", ciErrSize: "الصورة أكبر من 2 ميغابايت. اختر صورة أصغر.", ciErrType: "هذا الملف ليس صورة. اختر صورة فقط.",
+  ciKey_coffee: "قهوة", ciKey_book: "كتاب", ciKey_plane: "سفر", ciKey_briefcase: "عمل", ciKey_ball: "رياضة", ciKey_food: "طعام",
+  ciKey_gift: "هدية", ciKey_paw: "حيوانات", ciKey_study: "دراسة", ciKey_game: "ألعاب", ciKey_moon: "ليل", ciKey_chat: "دردشة"
+});
+
+/* ---------- conversation icon (per-user, slice 2A) ---------- */
+Object.assign(window.SOCIA_I18N.en, {
+  ciTitle: "Conversation icon", ciEditAria: "Change this conversation's icon",
+  ciNote: "Pick a look for this conversation that only you see. Your choice is saved to your account — the other person never sees it and nothing changes on their side.",
+  ciDefaultLabel: "Default", ciPreviewLabel: "Preview",
+  ciPrevDefault: "The account's default avatar", ciPreviewPreset: "Preset icon — preview before saving", ciPreviewPhoto: "Your saved photo for this conversation", ciPreviewUnsaved: "Your new photo — preview before saving",
+  ciChoosePreset: "Preset icons", ciPhoto: "Photo from device",
+  ciPhotoHint: "Images only, up to 2 MB. Opens the system photo picker without granting full library access; the photo is saved only after you press Save.",
+  ciReset: "Reset to default", ciSave: "Save icon", ciUploading: "Saving…",
+  ciSaved: "Your icon for this conversation was saved ✔", ciResetDone: "This conversation is back to the default icon",
+  ciErr: "Couldn't save the icon. Please try again.", ciErrSize: "The image is larger than 2 MB. Choose a smaller one.", ciErrType: "This file isn't an image. Choose a photo only.",
+  ciKey_coffee: "Coffee", ciKey_book: "Book", ciKey_plane: "Travel", ciKey_briefcase: "Work", ciKey_ball: "Sports", ciKey_food: "Food",
+  ciKey_gift: "Gift", ciKey_paw: "Pets", ciKey_study: "Study", ciKey_game: "Games", ciKey_moon: "Night", ciKey_chat: "Chat"
+});
+
+/* ---------- realtime chat v2 (slice 2B): receipts, attachments, groups, WebRTC calls ---------- */
+Object.assign(window.SOCIA_I18N.ar, {
+  cvCallsTitle: "المكالمات", cvNewGroup: "مجموعة جديدة", cvGroupInfo: "معلومات المجموعة",
+  cvGroups: "المجموعات", cvDirect: "المحادثات المباشرة",
+  cvKindImage: "صورة", cvKindVideo: "فيديو", cvKindAudio: "تسجيل صوتي", cvKindFile: "ملف", cvDeletedShort: "رسالة محذوفة",
+  cvDeleted: "تم حذف هذه الرسالة", cvReplyGone: "الرسالة الأصلية غير متاحة",
+  cvReply: "رد", cvDelete: "حذف", cvYou: "أنت",
+  cvReplyingTo: "ردًا على {name}", cvSent: "أُرسلت", cvDelivered: "وصلت", cvRead: "قُرئت",
+  cvBlockedChat: "لا يمكن إرسال رسائل مع هذا الحساب.", cvErrTooBig: "الملف أكبر من الحد المسموح.", cvErrType: "نوع الملف غير مدعوم.",
+  cvErrDelete: "تعذّر حذف الرسالة.", cvDeleteGroupUnsupported: "حذف الرسائل غير متاح في المجموعات بعد.",
+  cvDownload: "تنزيل", cvTyping: "يكتب…", cvUploading: "جارٍ رفع المرفق…",
+  cvAttach: "إرفاق", cvAttachTitle: "إرسال مرفق",
+  cvPickImage: "صورة", cvPickImageHint: "حتى 10 ميغابايت", cvPickVideo: "فيديو", cvPickVideoHint: "حتى 50 ميغابايت",
+  cvPickFile: "ملف", cvPickFileHint: "مستند أو أي ملف حتى 25 ميغابايت",
+  cvRecStart: "تسجيل صوتي", cvRecStop: "إيقاف وإرسال", cvRecording: "جارٍ التسجيل",
+  cvMicUnsupported: "تسجيل الصوت غير مدعوم في هذا المتصفح.", cvRecEmpty: "التسجيل قصير جدًا.", cvRecReady: "تم إيقاف التسجيل.",
+  cvAudioCall: "مكالمة صوتية", cvVideoCall: "مكالمة فيديو", cvAccept: "قبول", cvDecline: "رفض", cvHangup: "إنهاء",
+  cvCamToggle: "تشغيل/إيقاف الكاميرا", cvMuteToggle: "كتم الصوت", cvClose: "إغلاق", cvBack: "رجوع",
+  cvCalling: "جارٍ الاتصال…", cvIncomingAudio: "مكالمة صوتية واردة", cvIncomingVideo: "مكالمة فيديو واردة",
+  cvConnecting: "جارٍ الاتصال الآمن…", cvCallActive: "متصل",
+  cvCallPrivacy: "الصوت والصورة يمرّان مباشرة بين الطرفين ولا يُسجَّلان.",
+  cvCallBusy: "الحساب الآخر في مكالمة الآن.", cvCallInCall: "أنت بالفعل في مكالمة.", cvCallNotFound: "الحساب غير متاح.",
+  cvCallOffline: "تعذّر الاتصال بالخادم. تحقق من اتصالك.", cvCallFailedErr: "تعذّرت المكالمة.", cvCallConnFailed: "انقطع الاتصال بالمكالمة.",
+  cvPeerOfflineNote: "الطرف الآخر غير متصل الآن — قد يرن هاتفه عند عودته.",
+  cvMediaDenied: "لم يُسمح بالوصول إلى الميكروفون أو الكاميرا.", cvMediaUnavailable: "لا يتوفر ميكروفون أو كاميرا على هذا الجهاز.",
+  cvCallEnded: "تم إنهاء المكالمة", cvCallDeclined: "تم رفض المكالمة", cvCallCanceled: "تم إلغاء المكالمة", cvCallMissed: "مكالمة فائتة",
+  cvCallElsewhere: "تم الرد على المكالمة من جهاز آخر", cvCallCanceledOut: "أُلغيت قبل الرد", cvYouDeclined: "رفضت المكالمة",
+  cvMissedCallToast: "مكالمة فائتة", cvPeerMuted: "الطرف الآخر كتم الصوت", cvPeerCamOff: "الطرف الآخر أوقف الكاميرا",
+  cvNoCallsTitle: "لا توجد مكالمات بعد", cvNoCallsSub: "ابدأ مكالمة صوتية أو مرئية من أي محادثة.", cvCallBack: "إعادة الاتصال",
+  cvOutgoing: "صادرة", cvIncoming: "واردة", cvMissedCall: "فائتة", cvNoAnswerOut: "لا يوجد رد", cvCallBusyShort: "مشغول",
+  cvKindAudioCall: "مكالمة صوتية", cvKindVideoCall: "مكالمة فيديو",
+  cvNewMessageToast: "رسالة جديدة من {name}", cvAddedToGroup: "أُضفت إلى مجموعة {name}", cvGroupNewMessage: "رسالة جديدة في {name}",
+  cvMembersCount: "{n} عضو", cvRoleOwner: "المالك", cvRoleAdmin: "مشرف", cvRemoveMember: "إزالة من المجموعة", cvAddMember: "إضافة",
+  cvGroupNameLabel: "اسم المجموعة", cvGroupNamePh: "مثال: أصدقاء الجامعة", cvGroupMembersLabel: "الأعضاء (اختر من تريد إضافته)", cvGroupCreate: "إنشاء المجموعة",
+  cvGroupNameRequired: "اكتب اسمًا للمجموعة.", cvGroupCreateError: "تعذّر إنشاء المجموعة. حاول مرة أخرى.", cvGroupMemberMissing: "أحد الأعضاء المختارين غير متاح.", cvGroupCreated: "تم إنشاء المجموعة",
+  cvGroupRenameBtn: "حفظ الاسم", cvGroupRenamed: "تم حفظ اسم المجموعة", cvGroupAddTitle: "إضافة أعضاء", cvGroupLeave: "مغادرة المجموعة",
+  cvMemberAdded: "تمت إضافة العضو", cvMemberRemoved: "تمت إزالة العضو", cvGroupActionError: "تعذّر تنفيذ العملية.", cvLeftGroup: "غادرت المجموعة",
+  cvGroupDeleted: "تم حذف المجموعة", cvRemovedFromGroup: "تمت إزالتك من مجموعة {name}"
+});
+Object.assign(window.SOCIA_I18N.en, {
+  cvCallsTitle: "Calls", cvNewGroup: "New group", cvGroupInfo: "Group info",
+  cvGroups: "Groups", cvDirect: "Direct chats",
+  cvKindImage: "Photo", cvKindVideo: "Video", cvKindAudio: "Voice message", cvKindFile: "File", cvDeletedShort: "Deleted message",
+  cvDeleted: "This message was deleted", cvReplyGone: "The original message isn't available",
+  cvReply: "Reply", cvDelete: "Delete", cvYou: "You",
+  cvReplyingTo: "Replying to {name}", cvSent: "Sent", cvDelivered: "Delivered", cvRead: "Read",
+  cvBlockedChat: "You can't exchange messages with this account.", cvErrTooBig: "The file is larger than the allowed limit.", cvErrType: "This file type isn't supported.",
+  cvErrDelete: "Couldn't delete the message.", cvDeleteGroupUnsupported: "Deleting group messages isn't available yet.",
+  cvDownload: "Download", cvTyping: "typing…", cvUploading: "Uploading attachment…",
+  cvAttach: "Attach", cvAttachTitle: "Send an attachment",
+  cvPickImage: "Photo", cvPickImageHint: "Up to 10 MB", cvPickVideo: "Video", cvPickVideoHint: "Up to 50 MB",
+  cvPickFile: "File", cvPickFileHint: "A document or any file up to 25 MB",
+  cvRecStart: "Voice message", cvRecStop: "Stop & send", cvRecording: "Recording",
+  cvMicUnsupported: "Voice recording isn't supported in this browser.", cvRecEmpty: "The recording is too short.", cvRecReady: "Recording stopped.",
+  cvAudioCall: "Audio call", cvVideoCall: "Video call", cvAccept: "Accept", cvDecline: "Decline", cvHangup: "End",
+  cvCamToggle: "Toggle camera", cvMuteToggle: "Mute", cvClose: "Close", cvBack: "Back",
+  cvCalling: "Calling…", cvIncomingAudio: "Incoming audio call", cvIncomingVideo: "Incoming video call",
+  cvConnecting: "Connecting securely…", cvCallActive: "Connected",
+  cvCallPrivacy: "Audio and video go directly between both sides and are never recorded.",
+  cvCallBusy: "The other account is on a call right now.", cvCallInCall: "You're already on a call.", cvCallNotFound: "This account isn't available.",
+  cvCallOffline: "Couldn't reach the server. Check your connection.", cvCallFailedErr: "The call couldn't be placed.", cvCallConnFailed: "The call connection dropped.",
+  cvPeerOfflineNote: "The other person is offline right now — their device may ring when they return.",
+  cvMediaDenied: "Microphone or camera access wasn't allowed.", cvMediaUnavailable: "No microphone or camera is available on this device.",
+  cvCallEnded: "Call ended", cvCallDeclined: "Call declined", cvCallCanceled: "Call canceled", cvCallMissed: "Missed call",
+  cvCallElsewhere: "The call was answered on another device", cvCallCanceledOut: "Canceled before it was answered", cvYouDeclined: "You declined the call",
+  cvMissedCallToast: "Missed call", cvPeerMuted: "The other person muted their microphone", cvPeerCamOff: "The other person turned their camera off",
+  cvNoCallsTitle: "No calls yet", cvNoCallsSub: "Start an audio or video call from any conversation.", cvCallBack: "Call back",
+  cvOutgoing: "Outgoing", cvIncoming: "Incoming", cvMissedCall: "Missed", cvNoAnswerOut: "No answer", cvCallBusyShort: "Busy",
+  cvKindAudioCall: "Audio call", cvKindVideoCall: "Video call",
+  cvNewMessageToast: "New message from {name}", cvAddedToGroup: "You were added to {name}", cvGroupNewMessage: "New message in {name}",
+  cvMembersCount: "{n} members", cvRoleOwner: "Owner", cvRoleAdmin: "Admin", cvRemoveMember: "Remove from group", cvAddMember: "Add",
+  cvGroupNameLabel: "Group name", cvGroupNamePh: "e.g. University friends", cvGroupMembersLabel: "Members (pick who to add)", cvGroupCreate: "Create group",
+  cvGroupNameRequired: "Write a name for the group.", cvGroupCreateError: "Couldn't create the group. Please try again.", cvGroupMemberMissing: "One of the chosen members isn't available.", cvGroupCreated: "Group created",
+  cvGroupRenameBtn: "Save name", cvGroupRenamed: "Group name saved", cvGroupAddTitle: "Add members", cvGroupLeave: "Leave group",
+  cvMemberAdded: "Member added", cvMemberRemoved: "Member removed", cvGroupActionError: "Couldn't complete that action.", cvLeftGroup: "You left the group",
+  cvGroupDeleted: "The group was deleted", cvRemovedFromGroup: "You were removed from {name}"
+});
+
+/* ---------- notifications for missed calls and group messages (slice 2B) ---------- */
+Object.assign(window.SOCIA_I18N.ar, { notifMissedCall: "اتصل بك (مكالمة فائتة)", notifGroupMessage: "أرسل رسالة في مجموعة" });
+Object.assign(window.SOCIA_I18N.en, { notifMissedCall: "called you (missed call)", notifGroupMessage: "sent a message in a group" });
