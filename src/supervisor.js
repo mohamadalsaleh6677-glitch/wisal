@@ -23,7 +23,7 @@ function createSupervisor(opts = {}) {
     webhookUrl = env.ALERT_WEBHOOK_URL || '', webhookToken = env.ALERT_WEBHOOK_TOKEN || '', webhookFormat = env.ALERT_WEBHOOK_FORMAT || '',
     onEvent = null,
   } = opts;
-  const state = { stopping: false, child: null, childStartedAt: 0, restarts: [], healthFails: 0, spawnCount: 0, status: 'stopped', timer: null, restartTimer: null, lastRestartAt: null, lastExit: null, lastAlert: null };
+  const state = { stopping: false, child: null, childStartedAt: 0, generation: 0, healthRestartPending: false, restarts: [], healthFails: 0, spawnCount: 0, status: 'stopped', timer: null, restartTimer: null, lastRestartAt: null, lastExit: null, lastAlert: null };
 
   function writeState() {
     try {
@@ -55,6 +55,7 @@ function createSupervisor(opts = {}) {
       return onExit(1, null);
     }
     state.child = child; state.childStartedAt = Date.now(); state.status = 'running';
+    state.generation++; state.healthRestartPending = false;
     writeState();
     child.on('error', e => { log.error && log.error('[supervisor] child error:', e.message); });
     child.on('exit', (code, signal) => onExit(code, signal));
@@ -83,14 +84,21 @@ function createSupervisor(opts = {}) {
   }
   async function checkHealthOnce() {
     if (!healthUrl || state.stopping) return { ok: true, skipped: true };
+    const targetChild = state.child, gen = state.generation;
+    let ok = false, status;
     try {
       const r = await fetchImpl(healthUrl, { signal: AbortSignal.timeout(healthTimeoutMs) });
-      const ok = !!(r && r.ok);
-      if (ok) { state.healthFails = 0; writeState(); return { ok: true, status: r.status }; }
-      state.healthFails++;
-    } catch (e) { state.healthFails++; }
+      ok = !!(r && r.ok); status = r && r.status;
+    } catch (e) { ok = false; }
+    // Probes overlap when the child hangs (each probe times out after healthTimeoutMs while the interval
+    // keeps firing). A probe that started before the child was replaced must never count against the
+    // fresh child — otherwise stale timeouts emitted duplicate alerts and killed the healthy replacement.
+    if (state.stopping || gen !== state.generation || state.child !== targetChild) return { ok, stale: true };
+    if (ok) { state.healthFails = 0; state.healthRestartPending = false; writeState(); return { ok: true, status }; }
+    state.healthFails++;
     writeState();
-    if (state.healthFails >= healthFailLimit && state.child) {
+    if (state.healthFails >= healthFailLimit && state.child && !state.healthRestartPending) {
+      state.healthRestartPending = true;
       log.error && log.error('[supervisor] health check failed ' + state.healthFails + ' times — restarting child');
       emitAlert('supervisor.health_restart', 'critical', 'الخدمة لا تستجيب لفحص الصحة — إعادة تشغيل قسرية', { impact: 'الطلبات قد تتوقف', action: `إعادة تشغيل بعد ${state.healthFails} فحوص فاشلة`, result: 'سيُعاد تشغيل الخدمة' });
       state.healthFails = 0;

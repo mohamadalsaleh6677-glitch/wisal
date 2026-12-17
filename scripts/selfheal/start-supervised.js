@@ -18,7 +18,7 @@ function makeOptions(env = process.env, cwd = path.resolve(__dirname, '..', '..'
   const entry = env.SERVER_ENTRY || 'src/server.js';
   return {
     cmd: process.execPath,
-    args: [path.join(cwd, entry)],
+    args: [path.resolve(cwd, entry)],
     cwd,
     env: { ...env, SOCIA_SUPERVISED: '1' },
     healthUrl: env.SUPERVISOR_HEALTH_URL || `http://127.0.0.1:${port}/health`,

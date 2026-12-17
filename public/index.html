@@ -8,6 +8,13 @@
 <meta name="theme-color" content="#050405">
 <meta name="description" content="سوشيا SOCIA — مساحتك الاجتماعية، بذكاء وبلا فوضى.">
 <title>سوشيا | SOCIA</title>
+<meta property="og:site_name" content="SOCIA">
+<meta property="og:type" content="website">
+<meta property="og:title" content="سوشيا | SOCIA">
+<meta property="og:description" content="مساحتك الاجتماعية، بذكاء وبلا فوضى.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="سوشيا | SOCIA">
+<meta name="twitter:description" content="مساحتك الاجتماعية، بذكاء وبلا فوضى.">
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -33,7 +40,7 @@
 <link rel="preload" as="style" href="/styles.css?v=__ASSET_V__">
 <link rel="preload" as="script" href="/app.js?v=__ASSET_V__">
 <link rel="preload" as="image" href="/logo.svg">
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet" media="print" data-async-css>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Sora:wght@600;700;800&display=swap" rel="stylesheet"></noscript>
 <link rel="stylesheet" href="/styles.css?v=__ASSET_V__">
 <link rel="stylesheet" href="/chat-icon.css?v=__ASSET_V__">
@@ -68,9 +75,10 @@
           <span class="brand-mark"><img src="/logo.svg" alt=""></span>
           <span class="brand-word sm">SOCIA</span>
         </span>
-        <div class="origin-strip" id="originStrip" dir="ltr" lang="en">
+        <div class="origin-strip" id="originStrip" dir="ltr" lang="en" aria-label="Syrian | Al-Hasakah">
           <span class="pin" data-ic="pin"></span>
-          <span class="origin-text">Syrian | Al-Hasakah 🇸🇾</span>
+          <span class="origin-text">Syrian | Al-Hasakah</span>
+          <img class="origin-flag" src="/flag-sy.svg" alt="" aria-hidden="true" width="18" height="12" loading="lazy" decoding="async">
         </div>
       </div>
       <button class="lang-pill" id="authLang" type="button" data-lang-toggle><span data-ic="globe"></span><span class="lang-lbl" data-i18n="langName"></span></button>
@@ -252,6 +260,7 @@
         </div>
       </header>
       <div class="profhead">
+        <div class="profcover hidden" id="profCover" role="img" aria-label=""></div>
         <div class="prof-top">
           <div class="ring"><span class="in"><span class="av" id="profAv">و</span></span></div>
           <div class="prof-stats">
@@ -276,6 +285,7 @@
         <button type="button" data-ptab="reels" role="tab"><span data-ic="reels"></span><span data-i18n="profileTabReels"></span></button>
         <button type="button" data-ptab="saved" role="tab"><span data-ic="save"></span><span data-i18n="profileTabSaved"></span></button>
       </div>
+      <div class="colchips hidden" id="colChips" role="tablist"></div>
       <div class="grid" id="profGrid"></div>
       <div class="empty prof-empty hidden" id="profEmpty"></div>
     </section>
@@ -310,6 +320,7 @@
         <div class="set-row"><div class="meta"><b data-i18n="setUsername"></b><span id="setUsername"></span></div></div>
         <button class="set-row set-edit" type="button" id="setEditProfile"><div class="meta"><b data-i18n="setEditProfile"></b></div><span class="chev" data-ic="chev"></span></button>
         <button class="set-row set-edit" type="button" id="setChangePhoto"><div class="meta"><b data-i18n="setChangePhoto"></b></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setCover"><div class="meta"><b data-i18n="setCover"></b><span data-i18n="setCoverDesc"></span></div><span class="chev" data-ic="chev"></span></button>
         <button class="set-row set-edit" type="button" id="setPassword"><div class="meta"><b data-i18n="setPassword"></b><span data-i18n="setPasswordDesc"></span></div><span class="chev" data-ic="chev"></span></button>
       </div>
       <div class="set-group">
@@ -319,6 +330,9 @@
           <button class="switch" type="button" id="swPrivate" role="switch" aria-checked="false" aria-label="" data-i18n-aria="setPrivateLabel"></button>
         </div>
         <button class="set-row set-edit" type="button" id="setBlocked"><div class="meta"><b data-i18n="setBlocked"></b><span data-i18n="setBlockedDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setCloseFriends"><div class="meta"><b data-i18n="cfTitle"></b><span data-i18n="cfDescShort"></span></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setSessions"><div class="meta"><b data-i18n="setSessions"></b><span data-i18n="setSessionsDesc"></span></div><span class="chev" data-ic="chev"></span></button>
+        <button class="set-row set-edit" type="button" id="setExport"><div class="meta"><b data-i18n="setExport"></b><span data-i18n="setExportDesc"></span></div><span class="chev" data-ic="chev"></span></button>
       </div>
       <div class="set-group">
         <div class="set-title"><span data-ic="globe"></span><span data-i18n="setAppearance"></span></div>
@@ -404,13 +418,36 @@
       </button>
       <input type="file" id="fileIn" accept="image/*,video/*" hidden>
       <div id="createPreview"></div>
+      <div class="field hidden" id="vidKindField" style="margin-top:12px">
+        <label data-i18n="vidKindLabel"></label>
+        <div class="create-kind" role="tablist">
+          <button class="kind-opt on" type="button" id="vidReel"><span data-ic="reels"></span><span data-i18n="vidKindReel"></span></button>
+          <button class="kind-opt" type="button" id="vidNormal"><span data-ic="video"></span><span data-i18n="vidKindVideo"></span></button>
+        </div>
+        <div class="create-note" id="vidKindNote"></div>
+      </div>
       <div class="create-tools hidden" id="createTools">
         <button class="btn ghost sm" type="button" id="changeFile" data-i18n="createChangeFile"></button>
         <button class="btn danger sm" type="button" id="removeFile" data-i18n="createRemoveFile"></button>
       </div>
+      <div class="field hidden" id="storyAudField" style="margin-top:14px">
+        <label for="storyAud" data-i18n="storyAudience"></label>
+        <select id="storyAud" class="input">
+          <option value="public" data-i18n="audPublic"></option>
+          <option value="followers" data-i18n="audFollowers"></option>
+          <option value="close_friends" data-i18n="audCloseFriends"></option>
+          <option value="custom" data-i18n="audCustom"></option>
+        </select>
+      </div>
+      <div class="field hidden" id="storyAudPick" style="margin-top:10px">
+        <div id="audSelected" class="chips-wrap"></div>
+        <label for="audSearch" data-i18n="audSearchLabel"></label>
+        <input id="audSearch" maxlength="30" data-i18n-ph="audSearchPh" autocomplete="off">
+        <div id="audResults" class="review-list"></div>
+      </div>
       <div class="field" style="margin-top:14px">
-        <label for="capIn" data-i18n="createCaption"></label>
-        <textarea id="capIn" rows="3" maxlength="2000" data-i18n-ph="createCaptionPh"></textarea>
+        <div class="cap-head"><label for="capIn" data-i18n="createCaption"></label><span class="cap-count" id="capCount" dir="ltr" aria-live="polite"></span></div>
+        <textarea id="capIn" rows="3" maxlength="300" data-i18n-ph="createCaptionPh"></textarea>
       </div>
       <div class="create-note"><span data-ic="shield"></span><span id="createNote" data-i18n="createPostNote"></span></div>
       <button class="btn primary lg block" type="button" id="publishBtn"><span class="lbl" data-i18n="createPublish"></span></button>
@@ -731,6 +768,59 @@
           <button class="btn danger" type="button" id="delDo" data-i18n="deleteAccountConfirm"></button>
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Close friends -->
+<div class="overlay" id="ov-closefriends" role="dialog" aria-modal="true" aria-labelledby="cfTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="cfTitle" data-i18n="cfTitle"></h2></div>
+    <div class="ovbody">
+      <p class="coming-sub" data-i18n="cfDesc"></p>
+      <div id="cfSelected" class="chips-wrap"></div>
+      <div class="field" style="margin-top:12px">
+        <label for="cfSearch" data-i18n="cfSearchLabel"></label>
+        <input id="cfSearch" maxlength="30" data-i18n-ph="cfSearchPh" autocomplete="off">
+      </div>
+      <div id="cfResults" class="review-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Story archive -->
+<div class="overlay" id="ov-archive" role="dialog" aria-modal="true" aria-labelledby="archTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="archTitle" data-i18n="archiveTitle"></h2></div>
+    <div class="ovbody">
+      <p class="coming-sub" data-i18n="archiveDesc"></p>
+      <div id="archiveList" class="review-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Devices & sessions -->
+<div class="overlay" id="ov-sessions" role="dialog" aria-modal="true" aria-labelledby="sessTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="sessTitle" data-i18n="sessionsTitle"></h2></div>
+    <div class="ovbody">
+      <div id="sessList"></div>
+      <button class="btn danger lg block" type="button" id="sessRevokeOthers" style="margin-top:16px" data-i18n="sessionRevokeOthers"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Collection picker -->
+<div class="overlay" id="ov-colpick" role="dialog" aria-modal="true" aria-labelledby="colPickTitle">
+  <div class="ovinner">
+    <div class="ovhead"><button class="ovback" type="button" data-close aria-label="" data-i18n-aria="authBack" data-ic="back"></button><h2 id="colPickTitle" data-i18n="colPickTitle"></h2></div>
+    <div class="ovbody">
+      <div id="colPickList"></div>
+      <div class="field" style="margin-top:14px">
+        <label for="colNewName" data-i18n="colNew"></label>
+        <input id="colNewName" maxlength="40" data-i18n-ph="colNamePh" autocomplete="off">
+      </div>
+      <button class="btn primary block" type="button" id="colCreateBtn" data-i18n="colCreate"></button>
     </div>
   </div>
 </div>

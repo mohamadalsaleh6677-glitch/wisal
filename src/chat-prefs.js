@@ -77,7 +77,7 @@ function createChatPrefs({ pool, auth, writeLimiter, upload, saveImage, ah }) {
     if (!peer) return res.status(404).json({ error: 'not_found' });
     if (!req.file || !req.file.buffer) return res.status(400).json({ error: 'media_required' });
     if (req.file.buffer.length > MAX_ICON_BYTES) return res.status(413).json({ error: 'file_too_large' });
-    const saved = await saveImage(req.file, req.user.id, { imagesOnly: true, maxBytes: MAX_ICON_BYTES });
+    const saved = await saveImage(req.file, req.user.id, { imagesOnly: true, maxBytes: MAX_ICON_BYTES, context: 'icon' });
     const row = await upsert(req.user.id, other, { key: null, url: saved.path });
     res.status(201).json(rowOut(row));
   }));

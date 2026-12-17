@@ -313,6 +313,47 @@ test('process supervisor health watchdog restarts a hung child (no exit) and rep
   sup.stop();
 });
 
+test('process supervisor: stale in-flight health probes never alert twice nor kill the fresh child', async () => {
+  const dir = tmp('socia-sup3-');
+  const { EventEmitter } = require('events');
+  const children = [];
+  const fakeSpawn = () => {
+    const ch = new EventEmitter(); ch.pid = 2000 + children.length + 1; ch.exitCode = null;
+    ch.kill = (sig) => { if (ch.exitCode !== null) return; ch.exitCode = 0; setImmediate(() => ch.emit('exit', 0, sig)); };
+    children.push(ch); return ch;
+  };
+  const pending = [];
+  const fetchImpl = () => new Promise((resolve, reject) => { pending.push({ resolve, reject }); });
+  const alertLog = path.join(dir, 'a.log');
+  const sup = createSupervisor({ cmd: 'x', args: [], cwd: dir, healthUrl: 'http://svc/health', healthIntervalMs: 60000, stateFile: path.join(dir, 'state.json'), alertLogFile: alertLog, maxRestarts: 5, backoffMs: 10, spawnImpl: fakeSpawn, fetchImpl, healthFailLimit: 2, log: { warn() {}, error() {}, log() {} } });
+  sup.start();
+  assert.equal(children.length, 1);
+  // the hung child's slow probes overlap: three are in flight when the first two time out
+  const p1 = sup.checkHealthOnce(), p2 = sup.checkHealthOnce(), p3 = sup.checkHealthOnce();
+  pending.shift().reject(new Error('timeout')); await sleep(5);
+  assert.equal(sup.state.healthFails, 1);
+  pending.shift().reject(new Error('timeout')); await sleep(5);
+  await p1; await p2;
+  // the hung child gets SIGTERM -> exits -> replacement spawned
+  for (let i = 0; i < 60 && children.length < 2; i++) await sleep(10);
+  assert.equal(children.length, 2, 'replacement child spawned after hung child exited');
+  assert.equal(children[0].exitCode, 0);
+  // the third probe (started against the old child) times out only now: it must be ignored
+  pending.shift().reject(new Error('timeout'));
+  const r3 = await p3;
+  assert.equal(r3.stale, true);
+  assert.equal(sup.state.healthFails, 0);
+  assert.equal(sup.state.healthRestartPending, false);
+  assert.equal(children[1].exitCode, null, 'fresh child must not be killed by stale probe');
+  const alerts = fs.readFileSync(alertLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(alerts.filter(l => l.event === 'supervisor.health_restart').length, 1, 'exactly one alert per hung episode');
+  // a fresh probe now belongs to the new child and succeeds
+  const p4 = sup.checkHealthOnce();
+  pending.shift().resolve({ ok: true, status: 200 });
+  assert.equal((await p4).ok, true);
+  sup.stop();
+});
+
 
 test('external heartbeat: token enforced, System Health shows external monitor ok/down/stale/not-configured', async () => {
   const c = await boot({ EXTERNAL_MONITOR_TOKEN: 'ext-token-123456', EXTERNAL_MONITOR_STALE_S: '60' });
@@ -402,5 +443,39 @@ test('ALERT_WEBHOOK_FORMAT=discord wraps alerts as {content} while keeping syste
     assert.ok(!('event' in body[0]));
     const row = (await c.pool.query("SELECT event,status FROM sys_alerts WHERE event='fmt.test'")).rows[0];
     assert.equal(row.status, 'delivered'); assert.equal(row.event, 'fmt.test');
+  } finally { await c.close(); }
+});
+
+test('db outage alerts are deduplicated while the outage persists and exactly one recovery alert is emitted', async () => {
+  const c = await boot({ SELFHEAL_ALERT_REPEAT_MS: '600000' });
+  try {
+    c.sh.setRealtime({ toUser() {}, isOnline() { return false; } });
+    let down = false;
+    const real = c.pool;
+    const flaky = { query: (...a) => down ? Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:5432')) : real.query(...a), connect: () => real.connect(), end: () => real.end(), on: () => flaky, totalCount: 1, idleCount: 1, waitingCount: 0 };
+    const sh2 = createSelfHeal({ pool: flaky, env: { SELFHEAL_AUTO_REPAIR: '0', SELFHEAL_INTERVAL_MS: '60000', SELFHEAL_CPU_WARN: '101', SELFHEAL_MEM_WARN: '101', BACKUP_DIR: c.dir, ALERT_LOG_FILE: c.logFile, ALERT_WEBHOOK_URL: `http://127.0.0.1:${c.wh.address().port}/hook`, SELFHEAL_ALERT_REPEAT_MS: '600000' }, log: { warn() {}, log() {}, error() {} }, version: 'v' });
+    sh2.setRealtime({ toUser() {}, isOnline() { return false; } });
+    down = true;
+    for (let i = 0; i < 5; i++) { const m = await sh2.monitorOnce(); assert.equal(m.db_ok, false); }
+    const logLines = fs.readFileSync(c.logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const dbDownAlerts = logLines.filter(a => a.event === 'incident.detected' && /db_down/.test(a.title));
+    assert.equal(dbDownAlerts.length, 1, 'only one db_down alert per dedupe window');
+    // webhook: healthy boot tick? boot does not run monitorOnce, so only the db_down alert reached the webhook.
+    assert.equal(c.alerts.filter(g => g.event === 'incident.detected' && /db_down/.test(g.title)).length, 1);
+    down = false;
+    const m2 = await sh2.monitorOnce();
+    assert.equal(m2.db_ok, true);
+    const recovery = (await c.pool.query("SELECT * FROM sys_alerts WHERE event='repair.succeeded'")).rows;
+    assert.equal(recovery.length, 1, 'exactly one recovery alert stored');
+    assert.match(recovery[0].title, /تعافت قاعدة البيانات/);
+    // next healthy ticks must not repeat the recovery alert
+    await sh2.monitorOnce(); await sh2.monitorOnce();
+    assert.equal((await c.pool.query("SELECT count(*)::int c FROM sys_alerts WHERE event='repair.succeeded'")).rows[0].c, 1);
+    // a *new* outage after recovery alerts again
+    down = true; await sh2.monitorOnce();
+    const logLines2 = fs.readFileSync(c.logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.equal(logLines2.filter(a => a.event === 'incident.detected' && /db_down/.test(a.title)).length, 2);
+    await real.query("DELETE FROM sys_alerts WHERE event='repair.succeeded'");
+    sh2.stop();
   } finally { await c.close(); }
 });

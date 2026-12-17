@@ -12,14 +12,17 @@ const zlib = require('zlib');
 const { Pool } = require('pg');
 const { rateLimit } = require('express-rate-limit');
 const {
-  createStorage, detectMediaType, mimeFromName, isValidMediaName, newMediaName, EXT_BY_MIME,
+  createStorage, detectMediaType, mp4DurationSeconds, mimeFromName, isValidMediaName, newMediaName, EXT_BY_MIME,
 } = require('./storage');
 const { createAdmin, loadSettings } = require('./admin');
 const { createModeration } = require('./moderation-service');
 const { createChatPrefs } = require('./chat-prefs');
 const { createImportHub } = require('./import-hub');
 const { createRealtime } = require('./realtime');
+const mediaAccess = require('./media-access');
+const { logEvent, safeError, createLogger } = require('./logging');
 const { createChatV2 } = require('./chat-v2');
+const { createSocialExtras, parseStoryAudience, saveStoryAudience } = require('./social-extras');
 const http = require('http');
 const { createSelfHeal } = require('./selfheal');
 const crypto = require('crypto');
@@ -41,6 +44,8 @@ function computeBuildVersion(env) {
 
 const USERNAME_RE = /^[A-Za-z0-9_.\u0600-\u06FF ]{3,30}$/;
 const POST_KINDS = ['photo', 'video', 'reel', 'text'];
+const TEXT_POST_MAX = 300; // hard limit for text-only posts (enforced in API + UI counter)
+const REEL_MIN_SECONDS = 7, REEL_MAX_SECONDS = 180, VIDEO_MAX_SECONDS = 900; // Reels 7s–3min · regular videos up to 15min
 const AVATAR_RE = /^\/media\/[A-Za-z0-9_-]{8,80}(\.[A-Za-z0-9]{1,8})?$/;
 
 class HttpError extends Error {
@@ -112,11 +117,36 @@ async function createApp(env = process.env) {
     if (IS_PROD) throw new Error('JWT_SECRET must be set to a strong secret in production');
   }
   const JWT_SECRET = SECRET || 'dev-only-change-me';
+  // Media URLs: public media stays open; private media gets short-lived HMAC signatures.
+  const MEDIA_SIGN_SECRET = env.MEDIA_SIGN_SECRET || JWT_SECRET;
+  const MEDIA_URL_TTL = Math.max(1, Number(env.MEDIA_URL_TTL_SEC || 900));
+  const signMediaPath = p => mediaAccess.signedMediaPath(p, { secret: MEDIA_SIGN_SECRET, ttlSec: MEDIA_URL_TTL });
+  // Public media (CDN) base URL (A7): optional, applied to public media URLs only. Private/signed media
+  // URLs always stay on the API origin (and never go through a shared CDN cache).
+  const MEDIA_PUBLIC_BASE = String(env.MEDIA_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const mediaUrlFor = (p, isPrivate = false) => {
+    if (!p) return null;
+    if (isPrivate) return signMediaPath(p);
+    if (MEDIA_PUBLIC_BASE && String(p).startsWith('/media/')) return MEDIA_PUBLIC_BASE + p;
+    return p;
+  };
   const uploadDir = path.resolve(env.UPLOAD_DIR || 'uploads');
   fs.mkdirSync(uploadDir, { recursive: true });
 
-  const pool = new Pool({ connectionString: env.DATABASE_URL, max: Number(env.DB_POOL_MAX || 10), idleTimeoutMillis: Number(env.DB_IDLE_TIMEOUT_MS || 30000), connectionTimeoutMillis: Number(env.DB_CONNECT_TIMEOUT_MS || 5000) });
-  pool.on('error', e => console.error('[db] idle client error', e.message));
+  // Pool tuning (A9): every app instance opens up to DB_POOL_MAX connections, so with N instances the
+  // total (N x DB_POOL_MAX) must stay under the database plan's connection limit. DB_POOL_MIN keeps a few
+  // warm connections so the first requests after idle do not pay the connect cost.
+  const envNum = (v, dflt, min, max) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.min(Math.max(Math.floor(n), min), max) : dflt; };
+  const stmtTimeoutMs = envNum(env.DB_STATEMENT_TIMEOUT_MS, 0, 0, 600000);
+  const pool = new Pool({
+    connectionString: env.DATABASE_URL,
+    max: envNum(env.DB_POOL_MAX, 10, 1, 200),
+    min: envNum(env.DB_POOL_MIN, 0, 0, 50),
+    idleTimeoutMillis: envNum(env.DB_IDLE_TIMEOUT_MS, 30000, 1000, 600000),
+    connectionTimeoutMillis: envNum(env.DB_CONNECT_TIMEOUT_MS, 5000, 500, 60000),
+    ...(stmtTimeoutMs > 0 ? { options: '-c statement_timeout=' + stmtTimeoutMs } : {}),
+  });
+  pool.on('error', e => logEvent('error', 'db_idle_client_error', { err: safeError(e) }));
   await pool.query(SCHEMA_SQL);
   const moderation = createModeration({ pool, env, log: console });
   const admin = createAdmin({ pool, env, jwtSecret: JWT_SECRET, log: console, moderation });
@@ -210,7 +240,9 @@ async function createApp(env = process.env) {
       useDefaults: false,
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
+        // Scripts are external files only: no inline scripts and no inline event handlers.
+        scriptSrc: ["'self'"],
+        scriptSrcAttr: ["'none'"],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com'],
         imgSrc: ["'self'", 'data:', 'blob:'],
@@ -246,7 +278,11 @@ async function createApp(env = process.env) {
   app.use(express.json({ limit: '1mb' }));
 
   // ---- rate limits ----
-  const apiLimiter = makeLimiter({ windowMs: 5 * 60 * 1000, limit: Number(env.RATE_LIMIT_API || 600) });
+  // Baseline API limit (all /api routes), then stricter limits on public read routes and auth/write routes.
+  const apiLimiter = makeLimiter({ windowMs: Number(env.RATE_LIMIT_API_WINDOW_MS || 5 * 60 * 1000), limit: Number(env.RATE_LIMIT_API || 600) });
+  // Public (anonymous-friendly) read routes: feed, stories, search, profiles, comments list.
+  // Per-IP, so it also throttles scraping/enumeration without affecting signed-in writes.
+  const publicLimiter = makeLimiter({ windowMs: Number(env.RATE_LIMIT_PUBLIC_WINDOW_MS || 60 * 1000), limit: Number(env.RATE_LIMIT_PUBLIC || 240) });
   const loginLimiter = makeLimiter({
     windowMs: Number(env.RATE_LIMIT_AUTH_WINDOW_MS || 15 * 60 * 1000),
     limit: Number(env.RATE_LIMIT_LOGIN || 10), skipSuccessfulRequests: true,
@@ -259,18 +295,64 @@ async function createApp(env = process.env) {
   app.use('/api', apiLimiter);
 
   // ---- auth helpers ----
-  const sign = u => jwt.sign({ id: u.id, username: u.username, tv: Number(u.token_version || 0) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN || '30d' });
+  const sha256hex = v => crypto.createHash('sha256').update(String(v)).digest('hex');
+  const JWT_EXPIRES_IN = env.JWT_EXPIRES_IN || '7d';
+  const JWT_TTL_SEC = (() => {
+    const v = JWT_EXPIRES_IN;
+    if (typeof v === 'number') return Math.max(60, v);
+    const m = /^(\d+)\s*([smhd])?$/.exec(String(v).trim());
+    if (!m) return 7 * 24 * 3600;
+    return Math.max(60, Number(m[1]) * ({ s: 1, m: 60, h: 3600, d: 86400 }[m[2] || 's'] || 1));
+  })();
+  const signToken = (u, sid) => jwt.sign({ id: u.id, username: u.username, tv: Number(u.token_version || 0), sid }, JWT_SECRET, { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN });
+  // Every login creates a server-side session row; the raw session id lives only in the JWT, the DB stores its hash.
+  const createSession = async (u, req) => {
+    const sid = crypto.randomBytes(24).toString('hex');
+    const expiresAt = new Date(Date.now() + JWT_TTL_SEC * 1000);
+    await pool.query('INSERT INTO user_sessions(id,user_id,expires_at,user_agent,ip) VALUES($1,$2,$3,$4,$5)',
+      [sha256hex(sid), u.id, expiresAt, str(req && req.headers && req.headers['user-agent']).slice(0, 300) || null, str(req && req.ip).slice(0, 64) || null]);
+    return signToken(u, sid);
+  };
+  const sign = createSession;
   const bearer = req => str(req.headers.authorization).replace(/^Bearer\s+/i, '');
   const userFromReq = req => { try { return jwt.verify(bearer(req), JWT_SECRET, { algorithms: ['HS256'] }); } catch { return null; } };
+  const loadSessionUser = async u => {
+    if (!u || !u.id || !u.sid) return null;
+    const { rows } = await pool.query(
+      `SELECT u.id, u.username, u.moderation_status, u.suspended_until, u.token_version, u.is_private,
+              s.id AS session_id, s.revoked_at, s.expires_at
+         FROM users u LEFT JOIN user_sessions s ON s.id=$2 AND s.user_id=u.id
+        WHERE u.id=$1`, [u.id, sha256hex(u.sid)]);
+    return rows[0] || null;
+  };
+  const sessionActive = (u, row) => !!(u && row && u.sid && row.session_id && !row.revoked_at
+    && new Date(row.expires_at) > new Date() && Number(u.tv || 0) === Number(row.token_version || 0));
+  // Optional-auth helper for read routes: a logged-out / revoked token is treated as anonymous.
+  const viewerFromReq = async req => {
+    const u = userFromReq(req);
+    if (!u || !u.id || !u.sid) return null;
+    const row = await loadSessionUser(u);
+    if (!sessionActive(u, row)) return null;
+    if (row.moderation_status !== 'active') {
+      const expiredSuspension = row.moderation_status === 'disabled' && row.suspended_until && new Date(row.suspended_until) <= new Date();
+      if (!expiredSuspension) return null;
+    }
+    return { id: u.id, username: u.username };
+  };
   const auth = (req, res, next) => {
     const u = userFromReq(req);
     if (!u || !u.id) return res.status(401).json({ error: 'unauthorized' });
-    req.user = u;
-    pool.query('SELECT moderation_status, suspended_until, token_version, is_private FROM users WHERE id=$1', [u.id]).then(async r => {
-      if (!r.rows[0]) return res.status(401).json({ error: 'unauthorized' });
-      const row = r.rows[0];
+    // Tokens from before server-side sessions (no sid) are never accepted on authenticated routes.
+    if (!u.sid) return res.status(401).json({ error: 'session_revoked' });
+    loadSessionUser(u).then(async row => {
+      if (!row) return res.status(401).json({ error: 'unauthorized' });
       // Tokens issued before a password change / account deletion carry an older version and stop working.
       if (Number(u.tv || 0) !== Number(row.token_version || 0)) return res.status(401).json({ error: 'session_expired' });
+      // Server-side logout revokes the session row immediately (and tokens without a session are rejected).
+      if (!u.sid || !row.session_id || row.revoked_at || new Date(row.expires_at) <= new Date()) {
+        return res.status(401).json({ error: 'session_revoked' });
+      }
+      req.user = { id: u.id, username: u.username, tv: u.tv, sid: u.sid };
       if (row.moderation_status !== 'active') {
         // Temporary suspensions expire on their own; bans never do.
         if (row.moderation_status === 'disabled' && row.suspended_until && new Date(row.suspended_until) <= new Date()) {
@@ -287,10 +369,14 @@ async function createApp(env = process.env) {
   const authSoft = (req, res, next) => {
     const u = userFromReq(req);
     if (!u || !u.id) return res.status(401).json({ error: 'unauthorized' });
-    pool.query('SELECT id, username, moderation_status, token_version FROM users WHERE id=$1', [u.id]).then(r => {
-      if (!r.rows[0]) return res.status(401).json({ error: 'unauthorized' });
-      if (Number(u.tv || 0) !== Number(r.rows[0].token_version || 0)) return res.status(401).json({ error: 'session_expired' });
-      req.user = { ...u, username: r.rows[0].username, moderation_status: r.rows[0].moderation_status };
+    if (!u.sid) return res.status(401).json({ error: 'session_revoked' });
+    loadSessionUser(u).then(row => {
+      if (!row) return res.status(401).json({ error: 'unauthorized' });
+      if (Number(u.tv || 0) !== Number(row.token_version || 0)) return res.status(401).json({ error: 'session_expired' });
+      if (!u.sid || !row.session_id || row.revoked_at || new Date(row.expires_at) <= new Date()) {
+        return res.status(401).json({ error: 'session_revoked' });
+      }
+      req.user = { ...u, username: row.username, moderation_status: row.moderation_status };
       next();
     }).catch(next);
   };
@@ -315,6 +401,7 @@ async function createApp(env = process.env) {
   });
   const pub = u => ({
     id: u.id, username: u.username, display_name: u.display_name, avatar_url: u.avatar_url,
+    cover_url: u.cover_url || null,
     bio: u.bio, is_founder: u.is_founder, is_private: u.is_private,
   });
   // NOTE: users have no email/phone columns at all, and password_hash / token_version are never included in API output.
@@ -325,17 +412,21 @@ async function createApp(env = process.env) {
     return !!r.rows[0];
   };
 
-  async function saveUploadedMedia(file, userId, { imagesOnly = false } = {}) {
+  async function saveUploadedMedia(file, userId, { imagesOnly = false, context = 'post' } = {}) {
     if (!file || !file.buffer) throw new HttpError(400, 'media_required');
     const ct = detectMediaType(file.buffer);
     if (!ct || (imagesOnly && !ct.startsWith('image/'))) throw new HttpError(415, 'unsupported_media_type');
     const name = newMediaName();
     await storage.save(name, file.buffer, ct, userId);
+    await pool.query(
+      `INSERT INTO media_access(name, owner_id, context) VALUES($1,$2,$3)
+       ON CONFLICT(name) DO UPDATE SET owner_id=EXCLUDED.owner_id, context=EXCLUDED.context`,
+      [name, userId || null, context]);
     return { name, contentType: ct, path: '/media/' + name, ext: EXT_BY_MIME[ct] || 'bin' };
   }
   const saveImage = async (file, userId, opts = {}) => {
     if (opts.maxBytes && file && file.buffer && file.buffer.length > opts.maxBytes) throw new HttpError(413, 'file_too_large');
-    return saveUploadedMedia(file, userId, { imagesOnly: opts.imagesOnly !== false });
+    return saveUploadedMedia(file, userId, { imagesOnly: opts.imagesOnly !== false, context: opts.context || 'icon' });
   };
   // Chat attachments: image / video / audio (incl. MediaRecorder webm) / generic file. Magic bytes decide the
   // real type; generic files are stored as application/octet-stream so they can never run in the browser.
@@ -363,6 +454,10 @@ async function createApp(env = process.env) {
     const clean = cleanOriginal(name || file.originalname || '').trim().slice(0, 180) || (kind + '.' + (EXT_BY_MIME[mime] || 'bin'));
     const mediaName = newMediaName();
     await storage.save(mediaName, buf, mime, userId);
+    await pool.query(
+      `INSERT INTO media_access(name, owner_id, context) VALUES($1,$2,'chat')
+       ON CONFLICT(name) DO UPDATE SET owner_id=EXCLUDED.owner_id, context=EXCLUDED.context`,
+      [mediaName, userId || null]);
     return {
       kind, media_path: '/media/' + mediaName, media_mime: mime, media_name: clean, media_size: buf.length,
       duration_seconds: Math.max(0, Math.min(3600, Math.round(Number(duration) || 0))),
@@ -370,8 +465,12 @@ async function createApp(env = process.env) {
   };
   const cleanOriginal = s => str(s).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200);
   const maskMsg = r => {
-    if (!r || !r.deleted_at) return r;
-    return { ...r, body: '', media_path: null, media_mime: null, media_name: null, media_size: null, duration_seconds: null, kind: 'deleted' };
+    if (!r) return r;
+    if (r.deleted_at) {
+      return { ...r, body: '', media_path: null, media_url: null, media_mime: null, media_name: null, media_size: null, duration_seconds: null, kind: 'deleted' };
+    }
+    if (r.media_path) return { ...r, media_url: signMediaPath(r.media_path) };
+    return r;
   };
 
   // ---- external monitor heartbeat (token-protected; independent 24/7 probe) ----
@@ -423,7 +522,7 @@ async function createApp(env = process.env) {
         'INSERT INTO users(username,display_name,password_hash,is_private) VALUES($1,$2,$3,$4) RETURNING *',
         [username, display_name, hash, !!settings.default_is_private]);
       await client.query('COMMIT');
-      res.json({ token: sign(rows[0]), user: pub(rows[0]) });
+      res.json({ token: await sign(rows[0], req), user: pub(rows[0]) });
     } catch (e) {
       try { await client.query('ROLLBACK'); } catch (_) { /* connection already closed */ }
       if (e.code === '23505') return res.status(409).json({ error: 'username taken' });
@@ -458,9 +557,36 @@ async function createApp(env = process.env) {
     if (user.moderation_status && user.moderation_status !== 'active') {
       return res.status(403).json({ error: user.moderation_status === 'banned' ? 'account_banned' : 'account_disabled' });
     }
-    res.json({ token: sign(user), user: pub(user) });
+    res.json({ token: await sign(user, req), user: pub(user) });
   }));
   // NOTE: the legacy password-less /api/auth/founder endpoint was removed on purpose (security fix).
+
+  // Server-side logout: revokes the current session (or every session with all=true) immediately.
+  app.post('/api/auth/logout', auth, ah(async (req, res) => {
+    const b = req.body || {};
+    const all = b.all === true || b.all === 'true' || b.all === 1 || b.all === '1' || req.query.all === 'true' || req.query.all === '1';
+    let revoked;
+    if (all) {
+      const r = await pool.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [req.user.id]);
+      revoked = r.rowCount;
+    } else {
+      const r = await pool.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL',
+        [sha256hex(req.user.sid), req.user.id]);
+      revoked = r.rowCount;
+    }
+    if (realtime) realtime.kickSession(req.user.id, all ? null : sha256hex(req.user.sid));
+    res.json({ ok: true, revoked, all });
+  }));
+
+  // Sliding session refresh: extends the current session and returns a fresh token (same session id).
+  app.post('/api/auth/refresh', auth, ah(async (req, res) => {
+    const expiresAt = new Date(Date.now() + JWT_TTL_SEC * 1000);
+    await pool.query('UPDATE user_sessions SET expires_at=$2, last_seen_at=now() WHERE id=$1 AND user_id=$3 AND revoked_at IS NULL',
+      [sha256hex(req.user.sid), expiresAt, req.user.id]);
+    const { rows } = await pool.query('SELECT * FROM users WHERE id=$1', [req.user.id]);
+    if (!rows[0]) return res.status(401).json({ error: 'unauthorized' });
+    res.json({ ok: true, token: signToken(rows[0], req.user.sid), expires_at: expiresAt.toISOString() });
+  }));
 
   // ---- me ----
   app.get('/api/me', auth, ah(async (req, res) => {
@@ -508,15 +634,20 @@ async function createApp(env = process.env) {
       const item = await moderation.recordItem({ contentType: 'profile', userId: req.user.id, username: req.user.username, mediaType: ct, result: mres, status: 'rejected' });
       return res.status(422).json(blockedBody({ ...mres, decision: 'rejected' }, { item_id: item.id, appealable: true }));
     }
-    const media = await saveUploadedMedia(req.file, req.user.id, { imagesOnly: true });
+    const media = await saveUploadedMedia(req.file, req.user.id, { imagesOnly: true, context: 'avatar' });
     const { rows } = await pool.query('UPDATE users SET avatar_url=$2 WHERE id=$1 RETURNING *', [req.user.id, media.path]);
     res.json(pub(rows[0]));
   }));
 
   app.get('/api/me/saves', auth, ah(async (req, res) => {
+    // Saved-post ids are filtered with the same visibility rules as the feed: when an author goes
+    // private (and the viewer is not an accepted follower) or blocks the viewer, the saved post
+    // disappears from this list instead of leaking its existence/id.
     const { rows } = await pool.query(
-      `SELECT s.post_id FROM saves s JOIN posts p ON p.id=s.post_id
-       WHERE s.user_id=$1 AND p.moderation_status='approved'`, [req.user.id]);
+      `SELECT s.post_id FROM saves s JOIN posts p ON p.id=s.post_id JOIN users u ON u.id=p.user_id
+       WHERE s.user_id=$1 AND p.moderation_status='approved' AND u.moderation_status='active'
+         AND (NOT u.is_private OR u.id=$1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=u.id AND f.status='accepted'))
+         AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1))`, [req.user.id]);
     res.json(rows.map(r => r.post_id));
   }));
 
@@ -535,7 +666,9 @@ async function createApp(env = process.env) {
     if (!rows[0] || !(await bcrypt.compare(cur, rows[0].password_hash))) return res.status(403).json({ error: 'invalid_password' });
     const hash = await bcrypt.hash(next, 12);
     const upd = await pool.query('UPDATE users SET password_hash=$2, token_version=token_version+1 WHERE id=$1 RETURNING *', [req.user.id, hash]);
-    res.json({ ok: true, token: sign(upd.rows[0]) });
+    await pool.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL', [req.user.id]);
+    if (realtime) realtime.kickSession(req.user.id);
+    res.json({ ok: true, token: await createSession(upd.rows[0], req) });
   }));
 
   // Self-service account deletion: password confirmation required. Removes the account, its posts, stories,
@@ -568,17 +701,19 @@ async function createApp(env = process.env) {
           `DELETE FROM media_files WHERE name = ANY($1::text[])
              AND NOT EXISTS(SELECT 1 FROM posts p WHERE p.media_path = '/media/' || media_files.name)
              AND NOT EXISTS(SELECT 1 FROM stories st WHERE st.media_path = '/media/' || media_files.name)`, [media]);
+        await client.query('DELETE FROM media_access WHERE name = ANY($1::text[])', [media]);
       }
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+    if (realtime) realtime.kickSession(u.id);
     res.json({ deleted: true });
   }));
 
-  app.get('/api/users/:username', ah(async (req, res) => {
+  app.get('/api/users/:username', publicLimiter, ah(async (req, res) => {
     const { rows } = await pool.query("SELECT * FROM users WHERE username=$1 AND moderation_status='active'", [req.params.username]);
     if (!rows[0]) return res.status(404).json({ error: 'not_found' });
     const u = rows[0];
-    const viewer = userFromReq(req);
+    const viewer = await viewerFromReq(req);
     const viewerId = viewer && viewer.id ? viewer.id : null;
     // A block in either direction makes the profile invisible to the other side (no hint about which side blocked).
     if (viewerId && await isBlockedBetween(viewerId, u.id)) return res.status(404).json({ error: 'not_found' });
@@ -597,6 +732,9 @@ async function createApp(env = process.env) {
       posts: locked ? 0 : await n("SELECT count(*) n FROM posts WHERE user_id=$1 AND moderation_status='approved'"),
       followers: await n("SELECT count(*) n FROM follows WHERE following_id=$1 AND status='accepted'"),
       following: await n("SELECT count(*) n FROM follows WHERE follower_id=$1 AND status='accepted'"),
+      // Pinned posts (max 3 by API): only approved ones, never leaked for a locked profile.
+      pinned: locked ? [] : (await pool.query(
+        "SELECT id FROM posts WHERE user_id=$1 AND moderation_status='approved' AND pinned_at IS NOT NULL ORDER BY pinned_at DESC LIMIT 3", [u.id])).rows.map(r => r.id),
     });
   }));
   // Followers / following lists (accepted follows only). Private accounts show the list only to the
@@ -605,7 +743,7 @@ async function createApp(env = process.env) {
     const uname = str(req.params.username).trim();
     const urow = (await pool.query("SELECT id, is_private FROM users WHERE username=$1 AND moderation_status='active'", [uname])).rows[0];
     if (!urow) return res.status(404).json({ error: 'not_found' });
-    const viewer = userFromReq(req);
+    const viewer = await viewerFromReq(req);
     const viewerId = viewer && viewer.id ? viewer.id : null;
     if (viewerId && await isBlockedBetween(viewerId, urow.id)) return res.status(404).json({ error: 'not_found' });
     const accepted = viewerId && viewerId !== urow.id &&
@@ -621,8 +759,8 @@ async function createApp(env = process.env) {
        ORDER BY u.id ASC LIMIT 100`, [urow.id, viewerId]);
     res.json(rows);
   }
-  app.get('/api/users/:username/followers', ah((req, res) => socialList(req, res, 'followers')));
-  app.get('/api/users/:username/following', ah((req, res) => socialList(req, res, 'following')));
+  app.get('/api/users/:username/followers', publicLimiter, ah((req, res) => socialList(req, res, 'followers')));
+  app.get('/api/users/:username/following', publicLimiter, ah((req, res) => socialList(req, res, 'following')));
 
   // ---- media serving (durable storage, supports Range for video seeking) ----
   async function mediaMeta(name) {
@@ -635,16 +773,45 @@ async function createApp(env = process.env) {
     return ct ? { contentType: ct, size: null } : null;
   }
 
+  // Resolve the signed-in user for media requests: valid JWT, matching token_version and active account.
+  async function mediaViewerId(req) {
+    const u = userFromReq(req);
+    if (!u || !u.id || !u.sid) return null;
+    const row = await loadSessionUser(u);
+    if (!sessionActive(u, row)) return null;
+    if (row.moderation_status !== 'active') {
+      const expiredSuspension = row.moderation_status === 'disabled' && row.suspended_until && new Date(row.suspended_until) <= new Date();
+      if (!expiredSuspension) return null;
+    }
+    return u.id;
+  }
+
   app.get('/media/:file', ah(async (req, res) => {
     const name = req.params.file;
     if (!isValidMediaName(name)) return res.status(404).json({ error: 'not_found' });
     const meta = await mediaMeta(name);
     if (!meta || meta.size === null) return res.status(404).json({ error: 'not_found' });
+    // Public media is served openly; private media needs a valid HMAC signature or an authorized session.
+    const access = await mediaAccess.resolveMediaAccess(pool, name);
+    const isPrivate = access.scope !== 'public';
+    if (isPrivate) {
+      let allowed = mediaAccess.verifyMediaSignature(name, req.query.e, req.query.s, { secret: MEDIA_SIGN_SECRET });
+      if (!allowed) {
+        const viewerId = await mediaViewerId(req);
+        if (viewerId) allowed = await mediaAccess.canUserAccessMedia(pool, access, viewerId);
+      }
+      if (!allowed) return res.status(404).json({ error: 'not_found' });
+    }
     res.set('Content-Type', meta.contentType);
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Security-Policy', "default-src 'none'");
     res.set('Cross-Origin-Resource-Policy', 'same-origin');
-    res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    if (isPrivate) {
+      res.set('Cache-Control', 'private, max-age=120');
+      res.set('Vary', 'Authorization');
+    } else {
+      res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    }
     res.set('Accept-Ranges', 'bytes');
     const range = parseRange(req.headers.range, meta.size);
     if (range === 'invalid') { res.set('Content-Range', `bytes */${meta.size}`); return res.status(416).end(); }
@@ -663,31 +830,72 @@ async function createApp(env = process.env) {
   }));
 
   // ---- posts ----
-  app.get('/api/posts', ah(async (req, res) => {
+  // Feed: keyset pagination (created_at, id) with one round of aggregated counts per page.
+  // `offset` is still accepted for older clients; `cursor` (opaque, returned in X-Next-Cursor) is preferred.
+  app.get('/api/posts', publicLimiter, ah(async (req, res) => {
     const kind = POST_KINDS.includes(req.query.kind) ? req.query.kind : null;
     const limit = Math.min(Math.max(int(req.query.limit, 30), 1), 100);
     const off = Math.max(int(req.query.offset, 0), 0);
-    const me = userFromReq(req);
+    const me = await viewerFromReq(req);
     const meId = me && me.id ? me.id : null;
+    let curTs = null, curId = null, cursorMode = false;
+    const rawCursor = str(req.query.cursor);
+    if (rawCursor) {
+      const i = rawCursor.lastIndexOf('|');
+      const ts = i > 0 ? rawCursor.slice(0, i) : '', id = i > 0 ? rawCursor.slice(i + 1) : '';
+      if (!/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(ts) || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || isNaN(new Date(ts).getTime())) {
+        return res.status(400).json({ error: 'invalid_cursor' });
+      }
+      curTs = ts; curId = id; cursorMode = true;
+    }
+    const probe = cursorMode || off === 0;
+    const fetchLimit = probe ? limit + 1 : limit;
     const { rows } = await pool.query(
-      `SELECT p.id,p.user_id,p.kind,p.caption,p.media_path,p.original_filename,p.duration_seconds,p.created_at,
-              p.source_name,p.source_author,p.source_url,p.embed_url,p.source_license,p.embed_only,p.category,
-              u.username,u.display_name,u.avatar_url,u.is_system,
-              (SELECT count(*)::int FROM likes l WHERE l.post_id=p.id) AS likes,
-              (SELECT count(*)::int FROM comments c WHERE c.post_id=p.id AND c.moderation_status='approved') AS comments,
-              ($4::int IS NOT NULL AND EXISTS(SELECT 1 FROM likes l WHERE l.post_id=p.id AND l.user_id=$4)) AS liked_by_me,
-              ($4::int IS NOT NULL AND EXISTS(SELECT 1 FROM saves s WHERE s.post_id=p.id AND s.user_id=$4)) AS saved_by_me
-       FROM posts p JOIN users u ON u.id=p.user_id
-       WHERE ($1::text IS NULL OR p.kind=$1) AND p.moderation_status='approved' AND u.moderation_status='active'
-         AND (NOT u.is_private OR ($4::int IS NOT NULL AND (u.id=$4 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$4 AND f.following_id=u.id AND f.status='accepted'))))
-         AND ($4::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$4 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$4)))
-       ORDER BY p.created_at DESC LIMIT $2 OFFSET $3`, [kind, limit, off, meId]);
-    res.json(rows);
+      `WITH page AS (
+         SELECT p.id,p.user_id,p.kind,p.caption,p.media_path,p.original_filename,p.duration_seconds,p.created_at,
+                p.view_count,p.pinned_at,
+                to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS _cursor_ts,
+                p.source_name,p.source_author,p.source_url,p.embed_url,p.source_license,p.embed_only,p.category,
+                u.username,u.display_name,u.avatar_url,u.is_system,u.is_private AS _author_private
+         FROM posts p JOIN users u ON u.id=p.user_id
+         WHERE ($1::text IS NULL OR p.kind=$1) AND p.moderation_status='approved' AND u.moderation_status='active'
+           AND (NOT u.is_private OR ($4::int IS NOT NULL AND (u.id=$4 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$4 AND f.following_id=u.id AND f.status='accepted'))))
+           AND ($4::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$4 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$4)))
+           AND ($5::timestamptz IS NULL OR (p.created_at, p.id) < ($5::timestamptz, $6::text))
+         ORDER BY p.created_at DESC, p.id DESC
+         LIMIT $2 OFFSET $3
+       )
+       SELECT pg.*,
+              COALESCE(lk.n, 0)::int AS likes,
+              COALESCE(cm.n, 0)::int AS comments,
+              ($4::int IS NOT NULL AND lk.me IS TRUE) AS liked_by_me,
+              ($4::int IS NOT NULL AND sv.present IS TRUE) AS saved_by_me
+       FROM page pg
+       CROSS JOIN LATERAL (SELECT count(*) AS n, bool_or(l.user_id = $4) AS me FROM likes l WHERE l.post_id = pg.id) lk
+       CROSS JOIN LATERAL (SELECT count(*) AS n FROM comments c WHERE c.post_id = pg.id AND c.moderation_status = 'approved') cm
+       LEFT JOIN LATERAL (SELECT true AS present FROM saves s WHERE s.post_id = pg.id AND s.user_id = $4 LIMIT 1) sv ON true
+       ORDER BY pg.created_at DESC, pg.id DESC`,
+      [kind, fetchLimit, off, meId, curTs, curId]);
+    const hasMore = probe && rows.length > limit;
+    const out = hasMore ? rows.slice(0, limit) : rows;
+    if (hasMore) {
+      const last = out[out.length - 1];
+      res.set('X-Next-Cursor', `${last._cursor_ts}|${last.id}`);
+    }
+    res.set('X-Feed-Mode', cursorMode ? 'keyset' : 'offset');
+    res.json(out.map(r => {
+      const priv = !!r._author_private; delete r._author_private; delete r._cursor_ts;
+      r.media_url = mediaUrlFor(r.media_path, priv);
+      return r;
+    }));
   }));
 
   app.post('/api/posts', auth, featureGate, writeLimiter, upload.single('media'), ah(async (req, res) => {
     const b = req.body || {};
-    const caption = str(b.caption).slice(0, 2000);
+    // Text-only posts are capped at exactly 300 characters (images/videos keep the longer caption limit).
+    const rawCaption = str(b.caption);
+    if (!req.file && rawCaption.trim().length > TEXT_POST_MAX) return res.status(400).json({ error: 'text_too_long', max: TEXT_POST_MAX });
+    let caption = rawCaption.slice(0, 2000);
     let id = str(b.id);
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) id = 'p' + Date.now() + Math.random().toString(36).slice(2, 6);
     let kind, original = null, mediaInput = null, detected = null;
@@ -698,9 +906,22 @@ async function createApp(env = process.env) {
       mediaInput = { buffer: req.file.buffer, contentType: detected };
       original = cleanOriginal(req.file.originalname);
       kind = detected.startsWith('image/') ? 'photo' : (b.kind === 'reel' ? 'reel' : 'video');
+      // Duration limits: enforced whenever the container duration can be read (MP4/MOV); WebM relies on the UI check.
+      if (detected.startsWith('video/')) {
+        const dur = mp4DurationSeconds(req.file.buffer);
+        if (dur != null) {
+          if (kind === 'reel' && (dur < REEL_MIN_SECONDS || dur > REEL_MAX_SECONDS)) {
+            return res.status(400).json({ error: 'reel_duration_invalid', min: REEL_MIN_SECONDS, max: REEL_MAX_SECONDS, duration: Math.round(dur * 10) / 10 });
+          }
+          if (kind === 'video' && dur > VIDEO_MAX_SECONDS) {
+            return res.status(400).json({ error: 'video_too_long', max: VIDEO_MAX_SECONDS, duration: Math.round(dur * 10) / 10 });
+          }
+        }
+      }
     } else {
       if (!caption.trim()) return res.status(400).json({ error: 'caption or media required' });
       kind = 'text';
+      caption = caption.trim(); // stored text-only caption never exceeds the 300-character limit (incl. surrounding spaces)
     }
     // Pre-publication moderation: violating content is never stored or published.
     const result = await moderation.evaluate({ text: caption, context: 'post', media: mediaInput });
@@ -726,10 +947,12 @@ async function createApp(env = process.env) {
       contentType: 'post', contentId: rows[0].id, userId: req.user.id, username: req.user.username, text: caption, payload,
       mediaPath, mediaType: detected, result, source: 'auto', status, published: status === 'approved',
     });
+    const authorPriv = !!(await pool.query('SELECT is_private FROM users WHERE id=$1', [req.user.id])).rows[0]?.is_private;
+    const body = { ...rows[0], media_url: mediaUrlFor(mediaPath, authorPriv || status !== 'approved'), username: req.user.username, item_id: item.id };
     if (status === 'review') {
-      return res.status(202).json({ ...rows[0], username: req.user.username, pending_review: true, item_id: item.id, moderation: moderationView(result) });
+      return res.status(202).json({ ...body, pending_review: true, moderation: moderationView(result) });
     }
-    res.status(201).json({ ...rows[0], username: req.user.username, item_id: item.id });
+    res.status(201).json(body);
   }));
 
   // Visible post = approved, active author, and (for private authors) viewed by the owner or an accepted follower;
@@ -786,8 +1009,8 @@ async function createApp(env = process.env) {
     res.json({ saved: false });
   }));
 
-  app.get('/api/posts/:id/comments', ah(async (req, res) => {
-    const viewer = userFromReq(req);
+  app.get('/api/posts/:id/comments', publicLimiter, ah(async (req, res) => {
+    const viewer = await viewerFromReq(req);
     const viewerId = viewer && viewer.id ? viewer.id : null;
     if (!(await postOwner(req.params.id, viewerId))) return res.status(404).json({ error: 'not_found' });
     const { rows } = await pool.query(
@@ -853,9 +1076,11 @@ async function createApp(env = process.env) {
   }));
 
   app.patch('/api/posts/:id', auth, ah(async (req, res) => {
-    const caption = str((req.body || {}).caption).slice(0, 2000);
-    const own = await pool.query('SELECT id FROM posts WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    const rawCaption = str((req.body || {}).caption);
+    const own = await pool.query('SELECT id, kind FROM posts WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
     if (!own.rows[0]) return res.status(404).json({ error: 'not_found' });
+    if (own.rows[0].kind === 'text' && rawCaption.trim().length > TEXT_POST_MAX) return res.status(400).json({ error: 'text_too_long', max: TEXT_POST_MAX });
+    const caption = own.rows[0].kind === 'text' ? rawCaption.trim() : rawCaption.slice(0, 2000);
     const result = await moderation.evaluate({ text: caption, context: 'post' });
     if (result.decision !== 'accepted') {
       const item = await moderation.recordItem({
@@ -869,7 +1094,12 @@ async function createApp(env = process.env) {
     const { rows } = await pool.query(
       'UPDATE posts SET caption=$3 WHERE id=$1 AND user_id=$2 RETURNING *', [req.params.id, req.user.id, caption]);
     if (!rows[0]) return res.status(404).json({ error: 'not_found' });
-    res.json(rows[0]);
+    const out = rows[0];
+    if (out.media_path) {
+      const priv = !!(await pool.query('SELECT is_private FROM users WHERE id=$1', [req.user.id])).rows[0]?.is_private;
+      out.media_url = mediaUrlFor(out.media_path, priv || out.moderation_status !== 'approved');
+    }
+    res.json(out);
   }));
   app.delete('/api/posts/:id', auth, ah(async (req, res) => {
     const { rows } = await pool.query('DELETE FROM posts WHERE id=$1 AND user_id=$2 RETURNING media_path', [req.params.id, req.user.id]);
@@ -960,8 +1190,8 @@ async function createApp(env = process.env) {
   }));
 
   // ---- search ----
-  app.get('/api/search', ah(async (req, res) => {
-    const viewer = userFromReq(req);
+  app.get('/api/search', publicLimiter, ah(async (req, res) => {
+    const viewer = await viewerFromReq(req);
     const viewerId = viewer && viewer.id ? viewer.id : null;
     const q = str(req.query.q).trim().slice(0, 50).replace(/[\\%_]/g, '\\$&');
     const { rows } = await pool.query(
@@ -993,26 +1223,38 @@ async function createApp(env = process.env) {
   }));
 
   // ---- stories ----
-  app.get('/api/stories', ah(async (req, res) => {
-    const me = userFromReq(req);
+  app.get('/api/stories', publicLimiter, ah(async (req, res) => {
+    const me = await viewerFromReq(req);
     const meId = me && me.id ? me.id : null;
     const { rows } = await pool.query(
-      `SELECT s.id,s.user_id,s.media_path,s.content_type,s.created_at,
-              u.username,u.display_name,u.avatar_url,
+      `SELECT s.id,s.user_id,s.media_path,s.content_type,s.created_at,s.audience,
+              u.username,u.display_name,u.avatar_url,u.is_private AS _author_private,
               (CASE WHEN $1::int IS NULL THEN FALSE ELSE EXISTS(
                  SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=$1) END) AS viewed_by_me,
               (SELECT count(*)::int FROM story_views v WHERE v.story_id=s.id) AS views
        FROM stories s JOIN users u ON u.id=s.user_id
        WHERE s.created_at > now() - interval '24 hours' AND s.moderation_status='approved' AND u.moderation_status='active'
          AND (NOT u.is_private OR ($1::int IS NOT NULL AND (u.id=$1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=u.id AND f.status='accepted'))))
+         AND (u.id=$1 OR s.audience='public'
+              OR (s.audience='followers' AND $1::int IS NOT NULL AND EXISTS(SELECT 1 FROM follows fa WHERE fa.follower_id=$1 AND fa.following_id=u.id AND fa.status='accepted'))
+              OR (s.audience='close_friends' AND $1::int IS NOT NULL AND EXISTS(SELECT 1 FROM close_friends cf WHERE cf.user_id=u.id AND cf.friend_id=$1))
+              OR (s.audience='custom' AND $1::int IS NOT NULL AND EXISTS(SELECT 1 FROM story_audience sa WHERE sa.story_id=s.id AND sa.user_id=$1 AND sa.mode='allow')))
+         AND ($1::int IS NULL OR NOT EXISTS(SELECT 1 FROM story_audience sh WHERE sh.story_id=s.id AND sh.user_id=$1 AND sh.mode='hide'))
          AND ($1::int IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1)))
        ORDER BY s.created_at DESC LIMIT 100`, [meId]);
-    res.json(rows);
+    res.json(rows.map(r => {
+      const priv = !!r._author_private || r.audience !== 'public'; delete r._author_private;
+      r.media_url = mediaUrlFor(r.media_path, priv);
+      return r;
+    }));
   }));
   app.post('/api/stories', auth, featureGate, writeLimiter, upload.single('media'), ah(async (req, res) => {
     if (!req.file || !req.file.buffer) throw new HttpError(400, 'media_required');
     const ct = detectMediaType(req.file.buffer);
     if (!ct) throw new HttpError(415, 'unsupported_media_type');
+    // Audience: public (default) | followers | close_friends | custom (+ optional hide_from list).
+    const aud = parseStoryAudience(req.body || {});
+    if (aud.error) throw new HttpError(400, aud.error);
     const result = await moderation.evaluate({ text: '', context: 'story', media: { buffer: req.file.buffer, contentType: ct } });
     const id = 's' + Date.now() + Math.random().toString(36).slice(2, 5);
     const payload = { id, content_type: ct };
@@ -1024,11 +1266,14 @@ async function createApp(env = process.env) {
       await moderation.autoSanction({ userId: req.user.id, item, result });
       return res.status(422).json(blockedBody(result, { item_id: item.id, appealable: true }));
     }
-    const media = await saveUploadedMedia(req.file, req.user.id);
+    const media = await saveUploadedMedia(req.file, req.user.id, { context: 'story' });
     const status = result.decision === 'review' ? 'review' : 'approved';
     const { rows } = await pool.query(
-      'INSERT INTO stories(id,user_id,media_path,content_type,moderation_status) VALUES($1,$2,$3,$4,$5) RETURNING *',
-      [id, req.user.id, media.path, media.contentType, status]);
+      'INSERT INTO stories(id,user_id,media_path,content_type,moderation_status,audience) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',
+      [id, req.user.id, media.path, media.contentType, status, aud.audience]);
+    if (aud.allowIds.length || aud.hideIds.length) await saveStoryAudience(pool, id, req.user.id, aud.allowIds, aud.hideIds);
+    const authorPriv = !!(await pool.query('SELECT is_private FROM users WHERE id=$1', [req.user.id])).rows[0]?.is_private;
+    rows[0].media_url = mediaUrlFor(media.path, authorPriv || status !== 'approved' || aud.audience !== 'public');
     const item = await moderation.recordItem({
       contentType: 'story', contentId: rows[0].id, userId: req.user.id, username: req.user.username, payload,
       mediaPath: media.path, mediaType: ct, result, source: 'auto', status, published: status === 'approved',
@@ -1041,6 +1286,11 @@ async function createApp(env = process.env) {
       `SELECT s.id FROM stories s JOIN users u ON u.id=s.user_id
        WHERE s.id=$1 AND s.moderation_status='approved' AND u.moderation_status='active' AND s.created_at > now() - interval '24 hours'
          AND (NOT u.is_private OR u.id=$2 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$2 AND f.following_id=u.id AND f.status='accepted'))
+         AND (u.id=$2 OR s.audience='public'
+              OR (s.audience='followers' AND EXISTS(SELECT 1 FROM follows fa WHERE fa.follower_id=$2 AND fa.following_id=u.id AND fa.status='accepted'))
+              OR (s.audience='close_friends' AND EXISTS(SELECT 1 FROM close_friends cf WHERE cf.user_id=u.id AND cf.friend_id=$2))
+              OR (s.audience='custom' AND EXISTS(SELECT 1 FROM story_audience sa WHERE sa.story_id=s.id AND sa.user_id=$2 AND sa.mode='allow')))
+         AND NOT EXISTS(SELECT 1 FROM story_audience sh WHERE sh.story_id=s.id AND sh.user_id=$2 AND sh.mode='hide')
          AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$2 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$2))`,
       [req.params.id, req.user.id]);
     if (!st.rows[0]) return res.status(404).json({ error: 'not_found' });
@@ -1121,6 +1371,7 @@ async function createApp(env = process.env) {
       row.delivered_at = d.rows[0].delivered_at;
     }
     const me = (await pool.query('SELECT username, display_name, avatar_url FROM users WHERE id=$1', [req.user.id])).rows[0] || {};
+    if (row.media_path) row.media_url = signMediaPath(row.media_path);
     const out = { ...row, username: me.username, display_name: me.display_name, avatar_url: me.avatar_url || null };
     realtime.toUser(toId, 'message:new', out);
     realtime.toUser(req.user.id, 'message:new', { ...out, self: true }); // my other tabs/devices stay in sync
@@ -1130,13 +1381,20 @@ async function createApp(env = process.env) {
   }));
 
   // Chat v2 (additive): receipts, unread, delete, groups, call log + ICE config.
-  const chatV2 = createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, saveChatMedia, ah, realtime });
+  const chatV2 = createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, saveChatMedia, ah, realtime, mediaUrl: signMediaPath });
   app.use('/api/messages', chatV2.extrasRouter);
   app.use('/api/groups', chatV2.groupsRouter);
   app.use('/api/calls', chatV2.callsRouter);
 
   // ---- conversation icon preferences (per user, per conversation) ----
   app.use('/api/messages/icon', createChatPrefs({ pool, auth, writeLimiter, upload, saveImage, ah }));
+
+  // ---- Stage 2.1 features: collections, pin, views, close friends, story archive/reshare,
+  // sessions/devices, personal data export, profile cover (all ownership-checked on the server) ----
+  app.use('/api', createSocialExtras({
+    pool, auth, authSoft, writeLimiter, publicLimiter, ah, str, int, viewerFromReq,
+    upload, saveImage, mediaUrlFor, sha256hex,
+  }));
 
   // ---- content import hub: admin routes (sources, review queue) + license sweep ----
   const importHub = createImportHub({ pool, env, log: console, storage, newMediaName, detectMediaType });
@@ -1194,7 +1452,7 @@ async function createApp(env = process.env) {
   }));
 
   // ---- community standards & user-facing moderation history / appeals ----
-  app.get('/api/community-standards', (req, res) => res.json(modEngine.buildStandards()));
+  app.get('/api/community-standards', publicLimiter, (req, res) => res.json(modEngine.buildStandards()));
 
   app.get('/api/moderation/me', authSoft, ah(async (req, res) => {
     const items = (await pool.query(
@@ -1253,7 +1511,7 @@ async function createApp(env = process.env) {
   }));
 
   // ---- public config: feature flags (all locked until ECONOMY_ENABLED) + app defaults ----
-  app.get('/api/features', ah(async (req, res) => {
+  app.get('/api/features', publicLimiter, ah(async (req, res) => {
     const master = env.ECONOMY_ENABLED === 'true';
     const rows = (await pool.query('SELECT key, enabled FROM feature_flags')).rows;
     const flags = {};
@@ -1262,7 +1520,7 @@ async function createApp(env = process.env) {
       .map(p => ({ code: p.code, name: p.name, tier: p.tier, features: p.features, coming_soon: !(master && p.is_active) }));
     res.json({ economy: master, flags, plans, currency: null });
   }));
-  app.get('/api/public-settings', ah(async (req, res) => {
+  app.get('/api/public-settings', publicLimiter, ah(async (req, res) => {
     const st = await loadSettings(pool);
     res.json({ default_language: st.default_language, registration_open: st.registration_open });
   }));
@@ -1281,6 +1539,43 @@ async function createApp(env = process.env) {
   });
 
   // ---- static frontend ----
+  // ---- share preview (OG/Twitter cards) for PUBLIC posts only: /p/:id ----
+  // Private-account, non-approved or missing posts return a generic 404 with no metadata, so the
+  // preview endpoint can never confirm or reveal private content. No scripts are rendered here.
+  app.get('/p/:id', publicLimiter, ah(async (req, res) => {
+    const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const origin = req.protocol + '://' + req.get('host');
+    const { rows } = await pool.query(
+      `SELECT p.id, p.kind, p.caption, p.media_path, p.created_at, u.username, u.display_name, u.avatar_url
+         FROM posts p JOIN users u ON u.id=p.user_id
+        WHERE p.id=$1 AND p.moderation_status='approved' AND u.moderation_status='active' AND NOT u.is_private
+        LIMIT 1`, [String(req.params.id || '')]);
+    const p = rows[0];
+    res.set('Cache-Control', p ? 'public, max-age=300' : 'no-store');
+    const head = (title, desc, image, url) => `<!doctype html><html lang="ar" dir="auto"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>
+<meta name="description" content="${esc(desc)}">
+<meta property="og:site_name" content="SOCIA"><meta property="og:type" content="article">
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}">
+<meta property="og:url" content="${esc(url)}">${image ? `\n<meta property="og:image" content="${esc(image)}"><meta name="twitter:card" content="summary_large_image">` : '\n<meta name="twitter:card" content="summary">'}
+<meta name="twitter:title" content="${esc(title)}"><meta name="twitter:description" content="${esc(desc)}">
+<link rel="icon" type="image/svg+xml" href="/icon.svg"><link rel="stylesheet" href="/styles.css?v=${APP_VERSION}">
+</head><body style="margin:0;background:#050405;color:#F7F4F5;font-family:system-ui,-apple-system,'Segoe UI',sans-serif">
+<main style="max-width:560px;margin:0 auto;padding:28px 18px 40px">
+<a href="/" style="color:#E7C27D;text-decoration:none;font-weight:800;letter-spacing:.06em">SOCIA</a>
+<article style="margin-top:18px;background:#100A0D;border:1px solid rgba(255,255,255,.075);border-radius:20px;padding:18px">
+<p style="margin:0 0 10px;color:#ABA1A6;font-size:13px">@${esc(p ? p.username : 'socia')}</p>
+${image ? `<img src="${esc(image)}" alt="" style="display:block;width:100%;border-radius:14px;margin-bottom:12px">` : ''}
+<p style="margin:0;line-height:1.8;white-space:pre-wrap;font-size:15px">${esc(desc)}</p>
+<p style="margin:16px 0 0"><a href="/?post=${esc(p ? encodeURIComponent(p.id) : '')}" style="display:inline-block;background:#8E2148;color:#fff;text-decoration:none;font-weight:700;padding:10px 18px;border-radius:12px">افتح في SOCIA</a></p>
+</article></main></body></html>`;
+    if (!p) return res.status(404).type('html').send(head('SOCIA', 'المنشور غير متاح', null, origin + '/'));
+    const desc = String(p.caption || '').trim().slice(0, 280) || 'منشور على SOCIA';
+    const mediaUrl = (p.media_path && ['photo', 'video', 'reel'].includes(p.kind)) ? mediaUrlFor(p.media_path, false) : null;
+    const img = mediaUrl ? (mediaUrl.startsWith('http') ? mediaUrl : origin + mediaUrl) : null;
+    res.type('html').send(head(`${p.display_name || p.username} على SOCIA`, desc, img, origin + '/p/' + encodeURIComponent(p.id)));
+  }));
+
   app.use(express.static(PUBLIC_DIR, {
     etag: true, maxAge: 0, redirect: false,
     setHeaders(res, filePath, stat) {
@@ -1315,11 +1610,36 @@ async function createApp(env = process.env) {
     }
     if (err && err.status && err.status < 500 && err.expose) return res.status(err.status).json({ error: 'bad_request' });
     selfheal.recordError(err, { source: req.method + ' ' + req.path });
-    console.error('[error]', req.method, req.path, err && err.stack ? err.stack : err);
+    // Structured log line; request body, query string, headers and tokens are never logged, and the
+    // error message/stack pass through redaction so pasted secrets cannot leak into the log stream.
+    logEvent('error', 'request_failed', {
+      method: req.method, path: req.path, route: req.route && req.route.path ? String(req.route.path) : undefined,
+      err: safeError(err),
+    });
     res.status(500).json({ error: 'internal_error' });
   });
 
-  return { app, pool, storage, realtime, version: APP_VERSION };
+  // ---- retention: keep operational tables bounded without touching user content ----
+  // Only derived/operational rows are pruned, in small batches so no long lock is taken:
+  // expired sessions (after a 1-day grace for post-mortem), read notifications older than 90 days,
+  // delivered outbox rows older than 7 days, and story-view counters older than the 24h story life + 6 days.
+  // Nothing here deletes posts, messages, stories, media, accounts or moderation records.
+  const runRetention = async () => {
+    const done = {};
+    const steps = [
+      ['user_sessions', `DELETE FROM user_sessions WHERE id IN (SELECT id FROM user_sessions WHERE expires_at < now() - interval '1 day' LIMIT 2000)`],
+      ['admin_sessions', `DELETE FROM admin_sessions WHERE id IN (SELECT id FROM admin_sessions WHERE expires_at < now() - interval '1 day' LIMIT 2000)`],
+      ['notifications', `DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE created_at < now() - interval '90 days' LIMIT 5000)`],
+      ['notification_outbox', `DELETE FROM notification_outbox WHERE id IN (SELECT id FROM notification_outbox WHERE status='delivered' AND delivered_at < now() - interval '7 days' LIMIT 2000)`],
+      ['story_views', `DELETE FROM story_views WHERE ctid IN (SELECT ctid FROM story_views WHERE viewed_at < now() - interval '7 days' LIMIT 5000)`],
+    ];
+    for (const [name, sql] of steps) {
+      try { done[name] = (await pool.query(sql)).rowCount; } catch (e) { logEvent('warn', 'retention_step_failed', { table: name, err: safeError(e) }); }
+    }
+    return done;
+  };
+
+  return { app, pool, storage, realtime, version: APP_VERSION, runRetention };
 }
 
 async function main() {
@@ -1327,14 +1647,26 @@ async function main() {
   const port = Number(process.env.PORT || 3000);
   const server = http.createServer(ctx.app);
   ctx.realtime.attach(server); // Socket.IO shares the same port as the API (path /socket.io)
-  server.listen(port, () => console.log('Socia backend on', port, '| storage:', ctx.storage.driver, '| version:', ctx.version, '| realtime: on'));
+  const log = createLogger(console);
+  server.listen(port, () => log.info('server_started', {
+    port, storage: ctx.storage.driver, version: ctx.version, realtime: true,
+    redis_adapter: !!String(process.env.REDIS_URL || '').trim(),
+  }));
   if (ctx.app.locals.selfheal) ctx.app.locals.selfheal.start();
+  // Retention runs shortly after boot and then every RETENTION_INTERVAL_MS (default 6h). Disable with RETENTION_ENABLED=false.
+  const retentionEvery = Math.max(10 * 60 * 1000, Number(process.env.RETENTION_INTERVAL_MS || 6 * 3600 * 1000));
+  const retentionTick = () => ctx.runRetention().then(r => log.info('retention_done', r)).catch(e => logEvent('warn', 'retention_failed', { err: safeError(e) }));
+  let retentionTimer = null;
+  if (process.env.RETENTION_ENABLED !== 'false') {
+    retentionTimer = setTimeout(() => { retentionTick(); retentionTimer = setInterval(retentionTick, retentionEvery); }, 60 * 1000);
+    if (retentionTimer.unref) retentionTimer.unref();
+  }
   // Graceful drain: on SIGTERM (deploy / scale-in) stop accepting connections, let in-flight requests finish,
   // then close the pool. Sessions live in JWTs + the database, so a restart never logs anyone out.
   let closing = false;
   const shutdown = signal => {
     if (closing) return; closing = true;
-    console.log('[shutdown]', signal, 'received — draining connections');
+    log.info('shutdown_started', { signal });
     if (ctx.app.locals.selfheal) { try { ctx.app.locals.selfheal.stop(); } catch (e) {} }
     const force = setTimeout(() => { try { server.closeAllConnections && server.closeAllConnections(); } catch (e) {} process.exit(0); }, 12000);
     force.unref();
@@ -1345,6 +1677,6 @@ async function main() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
-if (require.main === module) main().catch(e => { console.error('fatal:', e.message); process.exit(1); });
+if (require.main === module) main().catch(e => { logEvent('error', 'fatal_startup_error', { err: safeError(e) }); process.exit(1); });
 
 module.exports = { createApp, migrateLocalUploads, parseRange };

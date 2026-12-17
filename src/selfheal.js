@@ -97,6 +97,7 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
     webhookUrl: env.ALERT_WEBHOOK_URL || '',
     webhookToken: env.ALERT_WEBHOOK_TOKEN || '',
     webhookFormat: env.ALERT_WEBHOOK_FORMAT || '',
+    alertDedupeMs: num(env.SELFHEAL_ALERT_REPEAT_MS, 10 * 60 * 1000),
     alertLogFile: env.ALERT_LOG_FILE || path.join(os.tmpdir(), 'socia-alerts.log'),
     backupDir: env.BACKUP_DIR || path.join(os.homedir(), 'socia-backups'),
     releasesDir: env.RELEASES_DIR || path.join(os.homedir(), 'socia-releases'),
@@ -115,7 +116,9 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
     httpWindow: { reqTotal: 0, reqErrors: 0, p95Ms: 0, errorRate: 0, authFailures: 0, rateLimited: 0, uploadFailures: 0 },
     errorGroups: new Map(), // signature -> {count, sample, source} for the current tick window
     cpuPrev: null, loop: monitorEventLoopDelay({ resolution: 20 }), activeConditions: new Set(),
-    alerts: { delivered: 0, failed: 0, lastError: null, lastAt: null },
+    alerts: { delivered: 0, failed: 0, lastError: null, lastAt: null, suppressed: 0 },
+    fallbackAlerts: new Map(), // dedupe window for DB-down fallback alerts: key -> { at, suppressed }
+    dbDownSince: null,
   };
 
   const doFetch = (...a) => (state.fetchImpl || fetch)(...a);
@@ -161,7 +164,17 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
       return { ...ins.rows[0], status: ok ? 'delivered' : 'failed', last_error: ok ? null : state.alerts.lastError };
     } catch (e) {
       // DB down: still emit to the local log AND the webhook (if configured) so the outage is never silent.
-      const fallback = { source: 'SOCIA Self-Healing', event, severity, title: row.title, occurred_at: iso(), body: row.body, db_error: sanitizeErr(e) };
+      // Dedupe: while the same outage persists, emit once per window instead of on every tick.
+      const key = event + '|' + row.title;
+      const nowMs = Date.now();
+      const prev = state.fallbackAlerts.get(key);
+      if (prev && cfg.alertDedupeMs > 0 && (nowMs - prev.at) < cfg.alertDedupeMs) {
+        prev.suppressed++; state.alerts.suppressed++; state.fallbackAlerts.set(key, prev);
+        return null;
+      }
+      const repeatNote = prev && prev.suppressed > 0 ? `\n(تم كبح ${prev.suppressed} تنبيهًا مكررًا خلال ${Math.round((nowMs - prev.at) / 1000)} ثانية)` : '';
+      state.fallbackAlerts.set(key, { at: nowMs, suppressed: 0 });
+      const fallback = { source: 'SOCIA Self-Healing', event, severity, title: row.title, occurred_at: iso(), body: row.body + repeatNote, db_error: sanitizeErr(e) };
       try { fs.appendFileSync(cfg.alertLogFile, JSON.stringify(fallback) + '\n'); } catch (_) {}
       if (cfg.webhookUrl) {
         try {
@@ -232,6 +245,7 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
       await resolveIncident(r.id, 'auto-healer', note);
       await createAlert({ incidentId: r.id, event: 'repair.succeeded', severity: 'info', title: 'زالت الحالة تلقائيًا', body: alertBody({ problem: `الحالة ${kind}`, impact: 'لا تأثير حالي', action: 'مراقبة مستمرة', result: 'عادت الخدمة للوضع الطبيعي دون تدخل' }) });
     }
+    return rows.length;
   }
   async function stateRow(action) {
     const r = await q('SELECT * FROM sys_repair_state WHERE action=$1', [action]);
@@ -508,9 +522,25 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
   async function evaluate(m) {
     const healthyNow = async (kind) => { if (state.activeConditions.has(kind)) { state.activeConditions.delete(kind); await clearCondition(kind); } };
     if (m.db_ok === false) {
+      if (!state.dbDownSince) state.dbDownSince = Date.now();
       await raiseIncident('db_down', { severity: 'critical', title: 'قاعدة البيانات غير متاحة', detail: m.db_error || 'SELECT 1 failed', meta: { impact: 'كل الطلبات التي تحتاج قاعدة البيانات ستفشل', db_latency_ms: m.db_latency_ms } });
       state.activeConditions.add('db_down');
-    } else await healthyNow('db_down');
+    } else {
+      const wasDown = state.activeConditions.has('db_down');
+      if (wasDown) {
+        state.activeConditions.delete('db_down');
+        const resolved = await clearCondition('db_down');
+        if (!resolved) {
+          // The outage could not be stored while the DB was unreachable, so no incident row exists to auto-resolve:
+          // emit exactly one recovery alert here.
+          const durS = state.dbDownSince ? Math.round((Date.now() - state.dbDownSince) / 1000) : null;
+          state.fallbackAlerts.delete('incident.detected|db_down: قاعدة البيانات غير متاحة');
+          await createAlert({ event: 'repair.succeeded', severity: 'info', title: 'تعافت قاعدة البيانات', body: alertBody({ problem: 'قاعدة البيانات كانت غير متاحة', impact: 'كل الطلبات التي تحتاج قاعدة البيانات', action: 'فحص الاتصال وإعادة المحاولة', result: 'عادت الخدمة للوضع الطبيعي دون تدخل' + (durS != null ? ` بعد ${durS} ثانية` : '') }) });
+        }
+        state.dbDownSince = null;
+        state.fallbackAlerts.delete('incident.detected|db_down: قاعدة البيانات غير متاحة');
+      } else await healthyNow('db_down');
+    }
     if (m.db_ok && m.db_latency_ms >= cfg.dbLatencyWarnMs) {
       await raiseIncident('db_slow', { severity: 'warning', title: 'بطء استجابة قاعدة البيانات', detail: `${m.db_latency_ms}ms`, meta: { impact: 'بطء عام في التطبيق' } });
       state.activeConditions.add('db_slow');

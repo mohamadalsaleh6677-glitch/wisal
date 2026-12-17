@@ -104,7 +104,7 @@ window.SOCIA_I18N = {
     createStoryNote: "القصص تختفي تلقائيًا بعد 24 ساعة.", createPostNote: "سيظهر منشورك في خلاصتك وملفك.",
     createPublish: "نشر", createPublishing: "جاري النشر…", createPublishStory: "نشر القصة",
     createSuccess: "نُشر منشورك ✨", createStorySuccess: "نُشرت قصتك ✨", createError: "تعذّر النشر. حاول مرة أخرى.",
-    createNeed: "أضف صورة أو فيديو أو اكتب تعليقًا أولًا.", createVideoBadge: "فيديو · ريلز",
+    createNeed: "أضف صورة أو فيديو أو اكتب تعليقًا أولًا.", createVideoBadge: "فيديو · ريلز", textTooLong: "المنشور النصي محدود بـ {n} حرفًا.", vidKindLabel: "نوع الفيديو", vidKindReel: "ريلز (7 ثوانٍ – 3 دقائق)", vidKindVideo: "فيديو عادي (حتى 15 دقيقة)", vidKindReelNote: "ريلز: 7 ثوانٍ – 3 دقائق", vidKindVideoNote: "فيديو عادي: حتى 15 دقيقة", reelDurInvalid: "مدة الريلز يجب أن تكون بين 7 ثوانٍ و3 دقائق.", vidTooLong: "الفيديو العادي محدود بـ 15 دقيقة.",
     // notifications
     notifsTitle: "الإشعارات", notifsAll: "الكل", notifsLikes: "إعجابات", notifsComments: "تعليقات",
     notifsMarkAll: "تحديد الكل كمقروء", notifsMarkedToast: "تم تحديد الإشعارات كمقروءة", notifNewBadge: "جديد",
@@ -238,7 +238,7 @@ window.SOCIA_I18N = {
     createStoryNote: "Stories disappear automatically after 24 hours.", createPostNote: "Your post appears in your feed and profile.",
     createPublish: "Publish", createPublishing: "Publishing…", createPublishStory: "Share story",
     createSuccess: "Your post is live ✨", createStorySuccess: "Your story is live ✨", createError: "Couldn't publish. Try again.",
-    createNeed: "Add a photo, video or caption first.", createVideoBadge: "Video · Reel",
+    createNeed: "Add a photo, video or caption first.", createVideoBadge: "Video · Reel", textTooLong: "Text posts are limited to {n} characters.", vidKindLabel: "Video type", vidKindReel: "Reel (7s – 3 min)", vidKindVideo: "Regular video (up to 15 min)", vidKindReelNote: "Reel: 7s – 3 min", vidKindVideoNote: "Regular video: up to 15 min", reelDurInvalid: "Reels must be between 7 seconds and 3 minutes.", vidTooLong: "Regular videos are limited to 15 minutes.",
     notifsTitle: "Notifications", notifsAll: "All", notifsLikes: "Likes", notifsComments: "Comments",
     notifsMarkAll: "Mark all as read", notifsMarkedToast: "Notifications marked as read", notifNewBadge: "New",
     notifsFollows: "Follows", notifsMsgs: "Messages",
@@ -527,3 +527,35 @@ Object.assign(window.SOCIA_I18N.en, {
 /* ---------- notifications for missed calls and group messages (slice 2B) ---------- */
 Object.assign(window.SOCIA_I18N.ar, { notifMissedCall: "اتصل بك (مكالمة فائتة)", notifGroupMessage: "أرسل رسالة في مجموعة" });
 Object.assign(window.SOCIA_I18N.en, { notifMissedCall: "called you (missed call)", notifGroupMessage: "sent a message in a group" });
+
+/* ---------- Stage 2.1: pinned posts, views, collections, story audience, devices, cover, export ---------- */
+Object.assign(window.SOCIA_I18N.ar, {
+  pinPost: "تثبيت في الملف الشخصي", unpinPost: "إلغاء التثبيت", pinLimitToast: "يمكنك تثبيت 3 منشورات كحد أقصى.", pinFail: "تعذّر تحديث التثبيت.", pinnedBadge: "منشور مثبّت",
+  postViews: "{n} مشاهدة",
+  menuSaveToCollection: "إضافة إلى مجموعة", colTitle: "المجموعات", colAll: "كل المحفوظات", colNew: "مجموعة جديدة", colNamePh: "اسم المجموعة", colCreate: "إنشاء", colAdd: "إضافة", colAdded: "أُضيف إلى المجموعة", colEmpty: "لا عناصر في هذه المجموعة بعد.", colFail: "تعذّر تنفيذ العملية.", colPickTitle: "إضافة إلى مجموعة", colNoCollections: "أنشئ مجموعتك الأولى أدناه.",
+  setCover: "غلاف الملف الشخصي", setCoverDesc: "صورة تظهر أعلى ملفك", coverChanged: "تم تغيير الغلاف", coverFail: "تعذّر تغيير الغلاف.",
+  setSessions: "الأجهزة والجلسات", setSessionsDesc: "راجع الأجهزة المسجّلة وأخرج منها", sessionsTitle: "الأجهزة والجلسات", sessionsEmpty: "لا توجد جلسات.", sessionCurrent: "هذا الجهاز", sessionRevoke: "تسجيل الخروج", sessionRevokeOthers: "الخروج من الأجهزة الأخرى", sessionRevoked: "تم تسجيل الخروج من الجهاز", sessionsRevoked: "تم تسجيل الخروج من الأجهزة الأخرى", sessionsFail: "تعذّر تنفيذ العملية.",
+  setExport: "تنزيل بياناتي", setExportDesc: "نسخة JSON من حسابك ومحتواك", exportDone: "بدأ تنزيل نسخة بياناتك", exportFail: "تعذّر تجهيز نسخة البيانات.",
+  storyAudience: "من يرى القصة؟", audPublic: "الجميع", audFollowers: "المتابعون", audCloseFriends: "الأصدقاء المقرّبون"
+});
+Object.assign(window.SOCIA_I18N.en, {
+  pinPost: "Pin to profile", unpinPost: "Unpin from profile", pinLimitToast: "You can pin up to 3 posts.", pinFail: "Couldn't update the pin.", pinnedBadge: "Pinned post",
+  postViews: "{n} views",
+  menuSaveToCollection: "Add to collection", colTitle: "Collections", colAll: "All saved", colNew: "New collection", colNamePh: "Collection name", colCreate: "Create", colAdd: "Add", colAdded: "Added to collection", colEmpty: "Nothing in this collection yet.", colFail: "Couldn't complete that action.", colPickTitle: "Add to collection", colNoCollections: "Create your first collection below.",
+  setCover: "Profile cover", setCoverDesc: "Image shown at the top of your profile", coverChanged: "Cover updated", coverFail: "Couldn't update the cover.",
+  setSessions: "Devices & sessions", setSessionsDesc: "Review signed-in devices and sign them out", sessionsTitle: "Devices & sessions", sessionsEmpty: "No sessions.", sessionCurrent: "This device", sessionRevoke: "Sign out", sessionRevokeOthers: "Sign out other devices", sessionRevoked: "Device signed out", sessionsRevoked: "Other devices signed out", sessionsFail: "Couldn't complete that action.",
+  setExport: "Download my data", setExportDesc: "A JSON copy of your account and content", exportDone: "Your data download has started", exportFail: "Couldn't prepare your data copy.",
+  storyAudience: "Who can see this story?", audPublic: "Everyone", audFollowers: "Followers", audCloseFriends: "Close friends"
+});
+
+/* ---------- Stage 2.1 UI completion: close friends, custom story audience, story archive ---------- */
+Object.assign(window.SOCIA_I18N.ar, {
+  audCustom: "أشخاص محدّدون", audSearchLabel: "أضف أشخاصًا", audSearchPh: "ابحث باسم المستخدم", audAdd: "إضافة", audRemove: "إزالة", audNeedOne: "اختر شخصًا واحدًا على الأقل لهذا الجمهور.", audSelected: "سيظهر القصة لهؤلاء فقط:",
+  cfTitle: "الأصدقاء المقرّبون", cfDesc: "الأشخاص الذين يرون قصص «الأصدقاء المقرّبين». أضفهم أو أزلهم هنا.", cfDescShort: "من يرى قصص الأصدقاء المقرّبين", cfSearchLabel: "أضف صديقًا مقرّبًا", cfSearchPh: "ابحث باسم المستخدم", cfEmpty: "لم تضف أحدًا بعد.", cfAdded: "أُضيف إلى المقرّبين", cfRemoved: "أُزيل من المقرّبين", cfFail: "تعذّر تحديث قائمة المقرّبين.", cfNoResults: "لا نتائج.",
+  archiveTitle: "أرشيف القصص", archiveDesc: "قصصك خلال آخر 24 ساعة. أعد نشر أي قصة بجمهور جديد.", archiveEmpty: "لا توجد قصص في الأرشيف.", archiveOpenIn: "مشاهدات: {n}", archiveReshare: "إعادة نشر", archiveReshared: "أُعيد نشر القصة", archiveFail: "تعذّر إعادة نشر القصة.", archivePublic: "للعامة", archiveViews: "{n} مشاهدة"
+});
+Object.assign(window.SOCIA_I18N.en, {
+  audCustom: "Selected people", audSearchLabel: "Add people", audSearchPh: "Search by username", audAdd: "Add", audRemove: "Remove", audNeedOne: "Pick at least one person for this audience.", audSelected: "Only these people will see the story:",
+  cfTitle: "Close friends", cfDesc: "People who can see “Close friends” stories. Add or remove them here.", cfDescShort: "Who sees close-friends stories", cfSearchLabel: "Add a close friend", cfSearchPh: "Search by username", cfEmpty: "You haven't added anyone yet.", cfAdded: "Added to close friends", cfRemoved: "Removed from close friends", cfFail: "Couldn't update the close-friends list.", cfNoResults: "No results.",
+  archiveTitle: "Story archive", archiveDesc: "Your stories from the last 24 hours. Reshare any story with a new audience.", archiveEmpty: "No stories in the archive.", archiveOpenIn: "Views: {n}", archiveReshare: "Reshare", archiveReshared: "Story reshared", archiveFail: "Couldn't reshare the story.", archivePublic: "Public", archiveViews: "{n} views"
+});

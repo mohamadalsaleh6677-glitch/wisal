@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20" role="img" aria-label="Syrian Arab Republic flag">
+  <rect width="30" height="6.67" fill="#1F8A4C"/>
+  <rect y="6.67" width="30" height="6.66" fill="#FFFFFF"/>
+  <rect y="13.33" width="30" height="6.67" fill="#000000"/>
+  <g fill="#CE1126" transform="translate(7.5 10)"><polygon points="0.00,-1.55 0.36,-0.50 1.47,-0.48 0.59,0.19 0.91,1.25 0.00,0.62 -0.91,1.25 -0.59,0.19 -1.47,-0.48 -0.36,-0.50"/></g>
+  <g fill="#CE1126" transform="translate(15 10)"><polygon points="0.00,-1.55 0.36,-0.50 1.47,-0.48 0.59,0.19 0.91,1.25 0.00,0.62 -0.91,1.25 -0.59,0.19 -1.47,-0.48 -0.36,-0.50"/></g>
+  <g fill="#CE1126" transform="translate(22.5 10)"><polygon points="0.00,-1.55 0.36,-0.50 1.47,-0.48 0.59,0.19 0.91,1.25 0.00,0.62 -0.91,1.25 -0.59,0.19 -1.47,-0.48 -0.36,-0.50"/></g>
+</svg>

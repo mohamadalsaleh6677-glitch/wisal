@@ -8,17 +8,20 @@ const MSG_COLS = `m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m
 const herr = (status, code) => Object.assign(new Error(code), { status, code });
 const str = v => (typeof v === 'string' ? v : '');
 const int = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
-function maskRow(r) {
+function maskRow(r, signMedia) {
   if (!r) return r;
   const out = { ...r };
   if (out.deleted_at) {
-    out.body = ''; out.media_path = null; out.media_mime = null; out.media_name = null; out.media_size = null; out.duration_seconds = null;
+    out.body = ''; out.media_path = null; out.media_url = null; out.media_mime = null; out.media_name = null; out.media_size = null; out.duration_seconds = null;
     out.kind = 'deleted';
+  } else if (out.media_path) {
+    out.media_url = typeof signMedia === 'function' ? signMedia(out.media_path) : out.media_path;
   }
   return out;
 }
 
-function createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, saveChatMedia, ah, realtime }) {
+function createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, saveChatMedia, ah, realtime, mediaUrl }) {
+  const signMedia = typeof mediaUrl === 'function' ? mediaUrl : (p => p);
   const extras = express.Router();
   const groups = express.Router();
   const calls = express.Router();
@@ -251,7 +254,7 @@ function createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, save
        FROM messages m JOIN users u ON u.id=m.from_id
        WHERE m.group_id=$1 AND ($2::timestamptz IS NULL OR m.created_at < $2)
        ORDER BY m.created_at DESC LIMIT 100`, [req.params.id, validBefore]);
-    res.json(rows.reverse().map(maskRow));
+    res.json(rows.reverse().map(r => maskRow(r, signMedia)));
   }));
 
   groups.post('/:id/read', auth, writeLimiter, ah(async (req, res) => {
@@ -272,7 +275,7 @@ function createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, save
       [id, req.user.id, gid, input.body, input.kind, input.media && input.media.media_path, input.media && input.media.media_mime,
         input.media && input.media.media_name, input.media && input.media.media_size, input.media && input.media.duration_seconds, input.replyTo]);
     const me = (await pool.query('SELECT id, username, display_name, avatar_url FROM users WHERE id=$1', [req.user.id])).rows[0];
-    const msg = { ...maskRow(rows[0]), username: me.username, display_name: me.display_name, avatar_url: me.avatar_url };
+    const msg = { ...maskRow(rows[0], signMedia), username: me.username, display_name: me.display_name, avatar_url: me.avatar_url };
     const ids = await memberIds(gid);
     await pool.query('UPDATE chat_group_members SET last_read_at=now() WHERE group_id=$1 AND user_id=$2', [gid, req.user.id]);
     for (const uid of ids) {

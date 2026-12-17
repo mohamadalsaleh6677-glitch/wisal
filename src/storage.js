@@ -43,6 +43,52 @@ function detectMediaType(buf) {
   return null;
 }
 
+// Best-effort duration reader for ISO-BMFF (MP4/MOV/M4A): walks top-level boxes, finds moov→mvhd.
+// Returns seconds (finite > 0) or null when the container cannot be parsed (e.g. WebM or a truncated fixture).
+// Used to enforce Reels (7s–180s) and regular-video (≤900s) limits without any external binary.
+function mp4DurationSeconds(buf) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 32 || buf.subarray(4, 8).toString('ascii') !== 'ftyp') return null;
+    let off = 0;
+    while (off + 8 <= buf.length) {
+      let size = buf.readUInt32BE(off);
+      const type = buf.subarray(off + 4, off + 8).toString('ascii');
+      let header = 8;
+      if (size === 1) { if (off + 16 > buf.length) return null; const hi = buf.readUInt32BE(off + 8), lo = buf.readUInt32BE(off + 12); size = hi * 4294967296 + lo; header = 16; }
+      else if (size === 0) size = buf.length - off;
+      if (size < header) return null;
+      if (type === 'moov') {
+        const end = Math.min(buf.length, off + size);
+        let p = off + header;
+        while (p + 8 <= end) {
+          const bsize = buf.readUInt32BE(p);
+          const btype = buf.subarray(p + 4, p + 8).toString('ascii');
+          if (bsize < 8 || p + bsize > end) break;
+          if (btype === 'mvhd') {
+            const version = buf[p + 8];
+            if (version === 1) {
+              if (bsize < 40) return null;
+              const timescale = buf.readUInt32BE(p + 28);
+              const dur = buf.readUInt32BE(p + 32) * 4294967296 + buf.readUInt32BE(p + 36);
+              if (!timescale) return null;
+              const s = dur / timescale; return Number.isFinite(s) && s > 0 ? s : null;
+            }
+            if (bsize < 28) return null;
+            const timescale = buf.readUInt32BE(p + 20);
+            const dur = buf.readUInt32BE(p + 24);
+            if (!timescale) return null;
+            const s = dur / timescale; return Number.isFinite(s) && s > 0 ? s : null;
+          }
+          p += bsize;
+        }
+        return null;
+      }
+      off += size;
+    }
+    return null;
+  } catch (e) { return null; }
+}
+
 function mimeFromName(name) {
   const m = /\.([A-Za-z0-9]{1,8})$/.exec(name || '');
   return m ? (MIME_BY_EXT[m[1].toLowerCase()] || null) : null;
@@ -167,6 +213,6 @@ function createStorage({ pool, uploadDir, env = process.env }) {
 }
 
 module.exports = {
-  createStorage, detectMediaType, mimeFromName, isValidMediaName, newMediaName,
-  EXT_BY_MIME, MEDIA_NAME_RE, DbStorage, LocalStorage,
+  createStorage, detectMediaType, mp4DurationSeconds, mimeFromName, isValidMediaName, newMediaName,
+  EXT_BY_MIME, MEDIA_NAME_RE, DbStorage, LocalStorage, S3Storage,
 };

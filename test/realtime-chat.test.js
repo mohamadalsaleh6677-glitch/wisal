@@ -163,8 +163,14 @@ test('attachments: images, video, audio recordings and generic files with strict
   let r = await R('POST', '/api/messages', { token: A.token, form: form({ to_id: B.user.id, body: '', reply_to: '' }, { buf: PNG, type: 'image/png', name: 'photo.png' }) });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   assert.equal(r.data.kind, 'image'); assert.match(r.data.media_path, /^\/media\/[a-f0-9]+$/); assert.equal(r.data.media_name, 'photo.png');
-  assert.equal((await imgEv).media_path, r.data.media_path);
+  assert.match(r.data.media_url, /^\/media\/[a-f0-9]+\?e=\d+&s=[a-f0-9]{64}$/, 'chat attachments must be returned with a signed URL');
+  const imgEvt = await imgEv;
+  assert.equal(imgEvt.media_path, r.data.media_path);
+  assert.equal(imgEvt.media_url, r.data.media_url);
+  // Chat attachments are private: the bare path is not public, only the signed URL (or an authorized session) works.
   let media = await fetch(base + r.data.media_path);
+  assert.equal(media.status, 404);
+  media = await fetch(base + r.data.media_url);
   assert.equal(media.status, 200); assert.equal(media.headers.get('content-type'), 'image/png'); assert.equal(media.headers.get('x-content-type-options'), 'nosniff');
   const imgMsgId = r.data.id;
 
@@ -182,8 +188,8 @@ test('attachments: images, video, audio recordings and generic files with strict
   // generic file: always stored/served as octet-stream, original name kept as metadata
   r = await R('POST', '/api/messages', { token: A.token, form: form({ to_id: B.user.id, body: '' }, { buf: Buffer.from('hello file contents'), type: 'text/plain', name: 'notes.txt' }) });
   assert.equal(r.status, 201, JSON.stringify(r.data)); assert.equal(r.data.kind, 'file'); assert.equal(r.data.media_mime, 'application/octet-stream'); assert.equal(r.data.media_name, 'notes.txt');
-  media = await fetch(base + r.data.media_path);
-  assert.equal(media.headers.get('content-type'), 'application/octet-stream'); assert.equal(media.headers.get('x-content-type-options'), 'nosniff');
+  media = await fetch(base + r.data.media_url);
+  assert.equal(media.status, 200); assert.equal(media.headers.get('content-type'), 'application/octet-stream'); assert.equal(media.headers.get('x-content-type-options'), 'nosniff');
 
   // reply target is kept only when it belongs to this conversation
   const conv = await R('GET', `/api/messages?with=${A.user.id}`, { token: B.token });

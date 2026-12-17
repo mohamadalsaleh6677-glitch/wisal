@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="SOCIA">
   <defs>
     <linearGradient id="socia-v" x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#C4B5FD"/><stop offset=".45" stop-color="#8B5CF6"/><stop offset="1" stop-color="#4C1D95"/>
+      <stop stop-color="#C06785"/><stop offset=".45" stop-color="#8E2148"/><stop offset="1" stop-color="#5A1230"/>
     </linearGradient>
     <linearGradient id="socia-g" x1="8" y1="54" x2="56" y2="10" gradientUnits="userSpaceOnUse">
       <stop stop-color="#B8893E"/><stop offset=".5" stop-color="#F3D9A4"/><stop offset="1" stop-color="#D9AE62"/>
     </linearGradient>
     <radialGradient id="socia-glow" cx="0" cy="0" r="1" gradientTransform="translate(32 32) rotate(90) scale(30)">
-      <stop stop-color="#8B5CF6" stop-opacity=".55"/><stop offset="1" stop-color="#8B5CF6" stop-opacity="0"/>
+      <stop stop-color="#8E2148" stop-opacity=".55"/><stop offset="1" stop-color="#8E2148" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect x="2" y="2" width="60" height="60" rx="19" fill="#0B0912"/>

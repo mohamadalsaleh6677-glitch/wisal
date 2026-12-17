@@ -5,8 +5,47 @@
 // over DTLS-SRTP and is never recorded or stored by SOCIA.
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 
 const DISCONNECT_GRACE_MS = 10000;
+
+// ---- optional Redis adapter for multi-instance deployments (A7) ----
+// Completely disabled unless REDIS_URL is set. The two packages below are NOT installed by default;
+// if REDIS_URL is set without them, startup fails fast instead of silently running single-instance.
+function loadRedisDeps() {
+  try {
+    const { createAdapter } = require('@socket.io/redis-adapter');
+    const redis = require('redis');
+    if (typeof createAdapter !== 'function' || !redis || typeof redis.createClient !== 'function') throw new Error('unexpected module shape');
+    return { createAdapter, createClient: redis.createClient };
+  } catch (e) {
+    const err = new Error('REDIS_URL is set but the Redis adapter packages are missing. Install "@socket.io/redis-adapter" and "redis" (requires owner approval) or unset REDIS_URL.');
+    err.code = 'redis_adapter_missing';
+    throw err;
+  }
+}
+
+async function setupRedisAdapter(io, env, log = console, deps = loadRedisDeps()) {
+  const pub = deps.createClient({ url: String(env.REDIS_URL).trim() });
+  const sub = pub.duplicate();
+  const onErr = who => e => { if (log && log.warn) log.warn('[redis] ' + who + ' error', e && e.message ? e.message : String(e)); };
+  pub.on('error', onErr('publisher'));
+  sub.on('error', onErr('subscriber'));
+  try {
+    await Promise.all([pub.connect(), sub.connect()]);
+  } catch (e) {
+    try { await pub.quit(); } catch (_) {}
+    try { await sub.quit(); } catch (_) {}
+    throw e;
+  }
+  io.adapter(deps.createAdapter(pub, sub));
+  return {
+    pub, sub, close: async () => {
+      try { await pub.quit(); } catch (e) {}
+      try { await sub.quit(); } catch (e) {}
+    },
+  };
+}
 
 function iceConfigFor(env) {
   const iceServers = [{ urls: String(env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').map(s => s.trim()).filter(Boolean) }];
@@ -22,6 +61,8 @@ function iceConfigFor(env) {
 
 function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) {
   let io = null;
+  let redisInstalled = false;
+  let redisHandle = null;
   const userSockets = new Map();   // userId -> Set(socketId)
   const socketUsers = new Map();   // socketId -> { id, username }
   const activeCalls = new Map();   // callId -> in-memory call record (ringing / answered only)
@@ -214,6 +255,8 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
   }
 
   function attach(httpServer) {
+    const wantsRedis = !!String(env.REDIS_URL || '').trim();
+    const redisDeps = wantsRedis ? loadRedisDeps() : null; // throws fast when REDIS_URL is set but packages are missing
     io = new Server(httpServer, {
       path: '/socket.io',
       serveClient: true,
@@ -222,6 +265,16 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
       maxHttpBufferSize: 1e6,
       cors: { origin: (origin, cb) => cb(null, !origin || allowedOrigins.includes(origin)), methods: ['GET', 'POST'] },
     });
+    if (wantsRedis) {
+      setupRedisAdapter(io, env, log, redisDeps).then(h => {
+        redisHandle = h; redisInstalled = true;
+        if (log && log.log) log.log('[redis] Socket.IO adapter enabled');
+      }).catch(e => {
+        if (log && log.error) log.error('[redis] adapter failed to start — realtime is NOT shared across instances:', e && e.message ? e.message : e);
+      });
+    }
+    // Cross-instance logout/password-change kick: other nodes receive this via the Redis adapter.
+    io.on('socia:kick', payload => { if (payload && payload.userId) kickLocal(payload.userId, payload.sidHash || null); });
     io.use(async (socket, next) => {
       try {
         const token = (socket.handshake.auth && socket.handshake.auth.token) || '';
@@ -230,8 +283,14 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
         const u = (await pool.query('SELECT id, username, display_name, avatar_url, moderation_status, suspended_until, token_version FROM users WHERE id=$1', [payload.id])).rows[0];
         if (!u) return next(new Error('unauthorized'));
         if (Number(payload.tv || 0) !== Number(u.token_version || 0)) return next(new Error('session_expired'));
+        // Server-side sessions (A3): a logged-out / revoked session can no longer open a socket.
+        if (!payload.sid) return next(new Error('session_revoked'));
+        const sidHash = crypto.createHash('sha256').update(String(payload.sid)).digest('hex');
+        const sess = (await pool.query('SELECT revoked_at, expires_at FROM user_sessions WHERE id=$1 AND user_id=$2', [sidHash, u.id])).rows[0];
+        if (!sess || sess.revoked_at || new Date(sess.expires_at) <= new Date()) return next(new Error('session_revoked'));
         const suspendedExpired = u.moderation_status === 'disabled' && u.suspended_until && new Date(u.suspended_until) <= new Date();
         if (u.moderation_status !== 'active' && !suspendedExpired) return next(new Error('account_inactive'));
+        socket.data.sidHash = sidHash;
         socket.data.user = { id: u.id, username: u.username };
         socket.data.display_name = u.display_name || u.username;
         socket.data.avatar_url = u.avatar_url || null;
@@ -242,13 +301,39 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
     return io;
   }
 
+  // Disconnect live sockets of a user on this instance (optionally only sockets bound to one session).
+  function kickLocal(userId, sidHash = null) {
+    if (!io) return 0;
+    let n = 0;
+    for (const socket of io.sockets.sockets.values()) {
+      const d = socket.data || {};
+      if (!d.user || Number(d.user.id) !== Number(userId)) continue;
+      if (sidHash && d.sidHash !== sidHash) continue;
+      try { socket.disconnect(true); n++; } catch (e) {}
+    }
+    return n;
+  }
+
+  // Disconnect live sockets of a user (optionally only sockets bound to one session, e.g. single-device logout).
+  // With the Redis adapter installed, the kick is also broadcast to the other instances.
+  function kickSession(userId, sidHash = null) {
+    const n = kickLocal(userId, sidHash);
+    if (io && redisInstalled) {
+      try { io.serverSideEmit('socia:kick', { userId: Number(userId), sidHash: sidHash || null }); } catch (e) {}
+    }
+    return n;
+  }
+
   function close() {
     for (const rec of activeCalls.values()) { clearTimeout(rec.timer); clearTimeout(rec.grace); rec.final = true; }
     activeCalls.clear();
     if (io) { try { io.close(); } catch (e) {} io = null; }
+    redisInstalled = false;
+    const h = redisHandle; redisHandle = null;
+    if (h) { h.close().catch(() => {}); }
   }
 
-  return { attach, close, toUser, toUsers, isOnline, iceConfig: () => iceConfigFor(env), activeCalls };
+  return { attach, close, toUser, toUsers, isOnline, kickSession, iceConfig: () => iceConfigFor(env), activeCalls };
 }
 
-module.exports = { createRealtime, iceConfigFor };
+module.exports = { createRealtime, iceConfigFor, loadRedisDeps, setupRedisAdapter };

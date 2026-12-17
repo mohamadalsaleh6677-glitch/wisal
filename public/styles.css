@@ -19,9 +19,9 @@
   --grad-word:linear-gradient(105deg,#FFFFFF 5%,#EBD3DA 45%,#C06785 80%);
   --danger:#FB7185; --ok:#34D399;
   /* chat bubbles: a personal, comfortable palette — NOT forced to the black/wine app theme (see html[data-bub] presets) */
-  --bub-me-bg:linear-gradient(150deg,#7C3AED 0%,#5B21B6 55%,#3B0F86 100%);
-  --bub-me-border:rgba(167,139,250,.38); --bub-me-fg:#fff; --bub-me-shadow:0 6px 20px rgba(76,29,149,.35);
-  --bub-them-bg:#171326; --bub-them-border:rgba(255,255,255,.075); --bub-them-fg:#EFEAFB;
+  --bub-me-bg:linear-gradient(150deg,#7E1D3C 0%,#5A1230 55%,#2E0A18 100%);
+  --bub-me-border:rgba(192,103,133,.4); --bub-me-fg:#fff; --bub-me-shadow:0 6px 20px rgba(46,10,24,.45);
+  --bub-them-bg:#141015; --bub-them-border:rgba(255,255,255,.075); --bub-them-fg:#F3EEF0;
   --r-xs:10px; --r-sm:14px; --r-md:20px; --r-lg:26px; --r-xl:34px; --r-full:999px;
   --shadow-1:0 14px 40px rgba(0,0,0,.5);
   --shadow-violet:0 10px 34px rgba(90,18,48,.5);
@@ -32,6 +32,7 @@
   --font-en:'Sora','Cairo',system-ui,-apple-system,'Segoe UI',sans-serif;
 }
 /* ---------- personal chat bubble palettes (chosen by the user in Settings → Appearance) ---------- */
+html[data-bub="midnight"]{--bub-me-bg:linear-gradient(150deg,#3F1224 0%,#260A15 55%,#15060C 100%);--bub-me-border:rgba(160,80,110,.36);--bub-me-shadow:0 6px 20px rgba(0,0,0,.5)}
 html[data-bub="wine"]{--bub-me-bg:linear-gradient(150deg,#7E1D3C 0%,#5A1230 55%,#2E0A18 100%);--bub-me-border:rgba(192,103,133,.4);--bub-me-shadow:0 6px 20px rgba(46,10,24,.45)}
 html[data-bub="ocean"]{--bub-me-bg:linear-gradient(150deg,#2E6E8E 0%,#1F4E69 55%,#12314A 100%);--bub-me-border:rgba(125,190,220,.36);--bub-me-shadow:0 6px 20px rgba(18,49,74,.42)}
 html[data-bub="graphite"]{--bub-me-bg:linear-gradient(150deg,#3B3B45 0%,#26262E 55%,#151519 100%);--bub-me-border:rgba(255,255,255,.16);--bub-me-shadow:0 6px 20px rgba(0,0,0,.45)}
@@ -103,6 +104,13 @@ svg{display:block}
 .btn.icon svg{width:21px;height:21px}
 .link{color:var(--violet-2);font-weight:700;font-size:13.5px;padding:6px 4px}
 .link:hover{color:#fff}
+/* Auth back control: the icon must stay icon-sized. Without these rules the injected SVG had no
+   intrinsic width and filled the whole auth view (audit: giant arrow on "create account"). */
+.auth-back{display:inline-flex;align-items:center;gap:7px;align-self:flex-start;min-height:34px;padding:4px 2px;line-height:1;color:var(--mut)}
+.auth-back:hover{color:#fff}
+.auth-back .ai-back{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;flex:0 0 17px}
+.auth-back .ai-back svg{width:17px;height:17px;display:block}
+.auth-back>span:last-child{font-size:13.5px;font-weight:700}
 
 /* ---------- inputs ---------- */
 .field{display:flex;flex-direction:column;gap:7px}
@@ -126,7 +134,7 @@ svg{display:block}
 .chips::-webkit-scrollbar{display:none}
 .chip{flex:none;min-height:36px;padding:0 16px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.02);color:var(--mut);font-weight:700;font-size:13px;transition:all .2s}
 .chip:hover{color:var(--txt);border-color:var(--line-2)}
-.chip.on{background:var(--violet-soft);border-color:var(--violet-line);color:#EDE7FF;box-shadow:0 0 18px rgba(142,33,72,.18)}
+.chip.on{background:var(--violet-soft);border-color:var(--violet-line);color:#F5E9ED;box-shadow:0 0 18px rgba(142,33,72,.18)}
 
 /* switch */
 .switch{position:relative;width:50px;height:29px;border-radius:99px;background:var(--surface-3);border:1px solid var(--line-2);flex:none;transition:background .25s,border-color .25s}
@@ -179,6 +187,9 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .origin-strip .pin{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--violet-soft);border:1px solid var(--violet-line);color:var(--violet-2)}
 .origin-strip .pin svg{width:15px;height:15px}
 .origin-strip .origin-text{font-family:'Sora','Cairo',sans-serif;font-size:12.5px;font-weight:700;letter-spacing:.02em;color:#F1ECFB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.5}
+/* Modern Syrian flag (green/white/black, three red stars) drawn as SVG: the system emoji on iOS still
+   renders the old flag, so the chip uses a real asset and keeps the literal text unchanged. */
+.origin-strip .origin-flag{flex:none;width:18px;height:12px;border-radius:2px;display:block;box-shadow:0 0 0 1px rgba(255,255,255,.14),0 2px 6px rgba(0,0,0,.45);object-fit:cover}
 .lang-pill{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--mut);font-size:12.5px;font-weight:700;transition:all .2s}
 .lang-pill:hover{color:var(--txt);border-color:var(--gold-line)}
 .lang-pill svg{width:15px;height:15px}
@@ -301,7 +312,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .rail-user .nm{font-size:13px;font-weight:800;display:flex;align-items:center;gap:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rail-user .sb{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rail-tags{display:flex;flex-wrap:wrap;gap:8px}
-.rail-tag{display:inline-flex;align-items:center;gap:5px;padding:7px 12px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.025);font-size:12px;font-weight:700;color:#DED7EC;transition:all .2s}
+.rail-tag{display:inline-flex;align-items:center;gap:5px;padding:7px 12px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.025);font-size:12px;font-weight:700;color:#E6DADF;transition:all .2s}
 .rail-tag:hover{border-color:var(--violet-line);color:#fff;background:var(--violet-soft)}
 .rail-tag i{color:var(--gold);font-style:normal;font-size:11px;opacity:.85}
 .rail-foot{padding:6px 4px;font-size:11px;color:var(--faint);line-height:1.8}
@@ -314,7 +325,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .bn-item .bn-label{font-size:10px;font-weight:700;letter-spacing:.01em}
 .bn-item.on{color:var(--violet-2)}
 .bn-item.on svg{filter:drop-shadow(0 0 10px rgba(142,33,72,.6))}
-.bn-item.on .bn-label{color:#EDE7FF}
+.bn-item.on .bn-label{color:#F5E9ED}
 .bn-item.on::after{content:"";position:absolute;bottom:3px;width:4px;height:4px;border-radius:50%;background:var(--gold);box-shadow:0 0 8px var(--gold)}
 .bn-item.bn-create{flex:none;width:62px}
 .bn-create .bn-plus{width:48px;height:48px;margin-top:-24px;border-radius:18px;display:grid;place-items:center;background:var(--grad-violet);color:#fff;box-shadow:0 10px 26px rgba(142,33,72,.5),inset 0 1px 0 rgba(255,255,255,.35);border:1px solid rgba(243,217,164,.4);transition:transform .2s var(--ease)}
@@ -369,7 +380,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .acct .sb{font-size:12px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .acct .nm button{font-weight:800;font-size:14px;color:var(--txt);text-align:start}
 .acct-link{display:flex;align-items:center;gap:11px;flex:1;min-width:0;text-align:start}
-.followbtn{min-height:34px;padding:0 16px;border-radius:99px;border:1px solid var(--violet-line);background:var(--violet-soft);color:#EDE7FF;font-weight:800;font-size:12.5px;flex:none;transition:all .2s}
+.followbtn{min-height:34px;padding:0 16px;border-radius:99px;border:1px solid var(--violet-line);background:var(--violet-soft);color:#F5E9ED;font-weight:800;font-size:12.5px;flex:none;transition:all .2s}
 .followbtn:hover{background:rgba(142,33,72,.26)}
 .followbtn.ing{background:transparent;border-color:var(--line-2);color:var(--mut)}
 .followbtn.req{background:rgba(231,194,125,.08);border-color:var(--gold-line);color:var(--gold-2)}
@@ -445,7 +456,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .prof-bio .nm{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:900;flex-wrap:wrap}
 .prof-bio .nm .vbadge{width:17px;height:17px}
 .prof-bio .uname{font-size:13px;color:var(--mut);margin-bottom:5px}
-.prof-bio .txt{font-size:13.5px;line-height:1.7;color:#DED7EC;overflow-wrap:anywhere}
+.prof-bio .txt{font-size:13.5px;line-height:1.7;color:#E6DADF;overflow-wrap:anywhere}
 .prof-bio .badges{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:800;color:var(--gold-2);background:var(--gold-soft);border:1px solid var(--gold-line);border-radius:99px;padding:3px 10px;margin-top:7px}
 .prof-bio .badges svg{width:12px;height:12px}
 .pactions{display:flex;gap:8px;padding:0 0 14px}
@@ -464,7 +475,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .comm-card{display:flex;align-items:center;gap:12px;padding:13px;border-radius:var(--r-md);background:linear-gradient(165deg,rgba(22,14,18,.9),rgba(13,9,11,.9));border:1px solid var(--line);margin-bottom:10px;transition:border-color .2s,transform .2s var(--ease)}
 .comm-card:hover{border-color:var(--violet-line)}
 .comm-card:active{transform:scale(.985)}
-.comm-ic{width:46px;height:46px;border-radius:15px;display:grid;place-items:center;flex:none;background:linear-gradient(150deg,rgba(142,33,72,.28),rgba(231,194,125,.1));border:1px solid var(--violet-line);color:#EDE7FF;font-weight:900;font-size:19px}
+.comm-ic{width:46px;height:46px;border-radius:15px;display:grid;place-items:center;flex:none;background:linear-gradient(150deg,rgba(142,33,72,.28),rgba(231,194,125,.1));border:1px solid var(--violet-line);color:#F5E9ED;font-weight:900;font-size:19px}
 .comm-ic.hash{font-family:'Sora',sans-serif}
 .comm-meta{flex:1;min-width:0}
 .comm-meta b{display:block;font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -563,7 +574,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .notif .nbadge.like{background:rgba(142,33,72,.18);color:var(--violet-2);border:1px solid var(--violet-line)}
 .notif .nbadge.comment{background:rgba(231,194,125,.1);color:var(--gold-2);border:1px solid var(--gold-line)}
 .notif .nbadge.follow{background:rgba(52,211,153,.1);color:var(--ok);border:1px solid rgba(52,211,153,.3)}
-.notif .nbadge.message{background:rgba(255,255,255,.06);color:#EDE7FF;border:1px solid var(--line-2)}
+.notif .nbadge.message{background:rgba(255,255,255,.06);color:#F5E9ED;border:1px solid var(--line-2)}
 
 /* messages */
 .msgrow,.userpick{display:flex;align-items:center;gap:12px;padding:11px 10px;border-radius:16px;width:100%;text-align:start;transition:background .2s}
@@ -573,7 +584,7 @@ body:not(.authed) #app,body:not(.authed) #bottomnav,body:not(.authed) #rail{disp
 .msgrow .mn,.userpick .mn{display:flex;align-items:center;gap:5px;font-size:14.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .msgrow .mp,.userpick .mp{display:block;font-size:12.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .msgrow .mt{font-size:11px;color:var(--faint);flex:none;align-self:flex-start;margin-top:2px}
-.msgrow .go{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--violet-soft);border:1px solid var(--violet-line);color:#EDE7FF;flex:none}
+.msgrow .go{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--violet-soft);border:1px solid var(--violet-line);color:#F5E9ED;flex:none}
 .msgrow .go svg{width:15px;height:15px}
 [dir="rtl"] .msgrow .go svg,.userpick .go svg{transform:scaleX(-1)}
 
@@ -855,9 +866,49 @@ a.set-row{text-decoration:none;color:inherit}
 .bub-pick:active{transform:scale(.94)}
 .bub-pick.on{border-color:var(--txt)}
 .bub-sw{width:24px;height:24px;border-radius:50%;display:block;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
-.sw-midnight{background:linear-gradient(150deg,#7C3AED,#3B0F86)}
+.sw-midnight{background:linear-gradient(150deg,#3F1224,#15060C)}
 .sw-wine{background:linear-gradient(150deg,#7E1D3C,#2E0A18)}
 .sw-ocean{background:linear-gradient(150deg,#2E6E8E,#12314A)}
 .sw-graphite{background:linear-gradient(150deg,#3B3B45,#151519)}
 .sw-rose{background:linear-gradient(150deg,#B25B78,#5A1F36)}
 @media (max-width:430px){.bub-row{flex-wrap:wrap}.bub-picks{width:100%}}
+
+/* ---------- Stage 2.1: cover, pin badge, collections chips, devices, collection picker ---------- */
+.profcover{height:118px;border-radius:20px;margin:6px 0 8px;background:#100A0D center/cover no-repeat;border:1px solid var(--line)}
+.profcover.hidden{display:none}
+.cell .pinb{position:absolute;top:6px;inset-inline-start:6px;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:rgba(5,4,5,.68);color:#E7C27D}
+.cell .pinb svg{width:12px;height:12px}
+.pinmark{display:inline-flex;vertical-align:-2px;margin-inline-start:4px;color:#E7C27D}
+.pinmark svg{width:12px;height:12px}
+.pinmark.hidden{display:none}
+.colchips{display:flex;gap:8px;overflow-x:auto;padding:2px 0 12px;scrollbar-width:none}
+.colchips.hidden{display:none}
+.colchips::-webkit-scrollbar{display:none}
+.sess-row,.colpick-row{display:flex;align-items:center;gap:10px;padding:12px 0;border-top:1px solid var(--line)}
+.sess-row .meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sess-row .meta b{font-size:14px}
+.sess-row .meta span{font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sess-cur{font-size:11px;font-weight:800;color:#E7C27D;border:1px solid rgba(231,194,125,.4);border-radius:99px;padding:2px 8px;white-space:nowrap}
+.colpick-row .nm{flex:1;font-weight:700;text-align:start}
+select.input{width:100%;min-height:46px;padding:0 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
+.chips-wrap{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.chips-wrap:empty{display:none}
+.uchip{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:4px 6px 4px 12px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);font-size:13px;font-weight:700}
+.uchip button{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.06);color:var(--mut)}
+.uchip button svg{width:12px;height:12px}
+.aud-row,.cf-row,.arch-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.aud-row .nm,.cf-row .nm{flex:1;min-width:0;font-weight:700}
+.aud-row .nm small,.cf-row .nm small{display:block;color:var(--mut);font-weight:500;font-size:12px}
+.arch-row{display:grid;grid-template-columns:64px 1fr;gap:12px;align-items:center}
+.arch-row .thumb{width:64px;height:96px;border-radius:12px;overflow:hidden;background:var(--surface-2);border:1px solid var(--line)}
+.arch-row .thumb img,.arch-row .thumb video{width:100%;height:100%;object-fit:cover;display:block}
+.arch-row .meta{display:flex;flex-direction:column;gap:6px;min-width:0}
+.arch-row .meta small{color:var(--mut);font-size:12px}
+.arch-row .actions{display:flex;gap:8px;flex-wrap:wrap}
+.arch-empty{display:grid;place-items:center;width:100%;height:100%;color:var(--mut);background:linear-gradient(160deg,#300A19,#5A1230)}
+.arch-empty svg{width:22px;height:22px}
+.cap-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.cap-count{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums}
+.cap-count{font-size:12px;font-weight:700;color:var(--mut);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.cap-count.over{color:var(--danger)}
+.post-text{white-space:pre-wrap;overflow-wrap:anywhere}

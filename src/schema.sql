@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS media_files(
  size BIGINT NOT NULL,
  data BYTEA NOT NULL,
  created_at TIMESTAMPTZ DEFAULT now());
+-- Media ownership/context registry + lookup indexes for the access policy (public vs private/signed).
+CREATE TABLE IF NOT EXISTS media_access(
+ name TEXT PRIMARY KEY,
+ owner_id INT REFERENCES users(id) ON DELETE SET NULL,
+ context TEXT NOT NULL DEFAULT 'unknown',
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 ALTER TABLE stories ADD COLUMN IF NOT EXISTS content_type TEXT;
 CREATE TABLE IF NOT EXISTS story_views(
  story_id TEXT REFERENCES stories(id) ON DELETE CASCADE,
@@ -359,6 +365,7 @@ CREATE TABLE IF NOT EXISTS conversation_prefs(
   PRIMARY KEY(user_id, peer_id),
   CHECK (user_id <> peer_id),
   CHECK (icon_key IS NOT NULL OR icon_url IS NOT NULL));
+CREATE INDEX IF NOT EXISTS idx_conv_prefs_icon ON conversation_prefs(icon_url) WHERE icon_url IS NOT NULL;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_id INT;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_name TEXT;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS source_author TEXT;
@@ -518,3 +525,80 @@ CREATE TABLE IF NOT EXISTS sys_external_heartbeats(
  consecutive_failures INT NOT NULL DEFAULT 0,
  checked_at TIMESTAMPTZ NOT NULL DEFAULT now(), received_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_sys_ext_hb_received ON sys_external_heartbeats(received_at DESC);
+
+-- ===== Server-side sessions (A3): logout revocation + shorter-lived JWTs =====
+CREATE TABLE IF NOT EXISTS user_sessions(
+ id TEXT PRIMARY KEY,              -- sha256(session id); the raw id lives only inside the JWT
+ user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ expires_at TIMESTAMPTZ NOT NULL,
+ last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ revoked_at TIMESTAMPTZ,
+ user_agent TEXT,
+ ip TEXT);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at);
+
+-- ===== Feed & query performance (A6): composite indexes for keyset feed + aggregated counts =====
+CREATE INDEX IF NOT EXISTS idx_posts_feed ON posts(moderation_status, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_kind_feed ON posts(kind, moderation_status, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_user_feed ON posts(user_id, moderation_status, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_likes_post_user ON likes(post_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_comments_post_approved ON comments(post_id, created_at) WHERE moderation_status = 'approved';
+CREATE INDEX IF NOT EXISTS idx_saves_post_user ON saves(post_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_follows_follower_status ON follows(follower_id, status, following_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id) WHERE is_read = FALSE;
+CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(from_id, to_id, created_at DESC) WHERE group_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_pair_rev ON messages(to_id, from_id, created_at DESC) WHERE group_id IS NULL;
+
+-- ===== Media access lookup indexes (moved here so every column exists before the index is created) =====
+CREATE INDEX IF NOT EXISTS idx_messages_media ON messages(media_path) WHERE media_path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_posts_media ON posts(media_path) WHERE media_path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_stories_media ON stories(media_path) WHERE media_path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_users_avatar ON users(avatar_url) WHERE avatar_url IS NOT NULL;
+
+-- ===== Stage 2.1 additions (audit follow-up) — additive only, safe on existing data =====
+-- Collections (saved-post folders), close friends, per-story audience lists, story archive flag,
+-- post pinning + view counter, profile cover. No column is dropped or renamed anywhere.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS cover_url TEXT;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS view_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+ALTER TABLE stories ADD COLUMN IF NOT EXISTS audience TEXT NOT NULL DEFAULT 'public';
+ALTER TABLE stories ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS collections(
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_collections_user ON collections(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS collection_items(
+  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (collection_id, post_id));
+
+CREATE TABLE IF NOT EXISTS close_friends(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  friend_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, friend_id));
+CREATE INDEX IF NOT EXISTS idx_close_friends_friend ON close_friends(friend_id);
+
+-- Per-story audience: mode='allow' (custom list) or mode='hide' (hidden from these people).
+CREATE TABLE IF NOT EXISTS story_audience(
+  story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL CHECK (mode IN ('allow','hide')),
+  PRIMARY KEY (story_id, user_id, mode));
+
+-- One row per signed-in viewer per post (keeps the counter honest); anonymous views are counted once per request.
+CREATE TABLE IF NOT EXISTS post_views(
+  post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (post_id, user_id));
+
+CREATE INDEX IF NOT EXISTS idx_posts_pinned ON posts(user_id, pinned_at DESC) WHERE pinned_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_collection_items_post ON collection_items(post_id);

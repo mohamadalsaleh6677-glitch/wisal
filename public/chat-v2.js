@@ -251,10 +251,11 @@
   }
   function mediaHTML(m) {
     if (!m.media_path) return '';
-    if (m.kind === 'image') return '<img class="cv-img" src="' + esc(m.media_path) + '" alt="' + esc(m.media_name || T('cvKindImage')) + '" loading="lazy" data-cv-zoom="' + esc(m.media_path) + '">';
-    if (m.kind === 'video') return '<video class="cv-vid" src="' + esc(m.media_path) + '" controls preload="metadata" playsinline></video>';
-    if (m.kind === 'audio') return '<audio class="cv-audio" src="' + esc(m.media_path) + '" controls preload="metadata"></audio>';
-    return '<a class="cv-file" href="' + esc(m.media_path) + '" download="' + esc(m.media_name || 'file') + '" target="_blank" rel="noopener">' +
+    var mu = m.media_url || m.media_path;
+    if (m.kind === 'image') return '<img class="cv-img" src="' + esc(mu) + '" alt="' + esc(m.media_name || T('cvKindImage')) + '" loading="lazy" data-cv-zoom="' + esc(mu) + '">';
+    if (m.kind === 'video') return '<video class="cv-vid" src="' + esc(mu) + '" controls preload="metadata" playsinline></video>';
+    if (m.kind === 'audio') return '<audio class="cv-audio" src="' + esc(mu) + '" controls preload="metadata"></audio>';
+    return '<a class="cv-file" href="' + esc(mu) + '" download="' + esc(m.media_name || 'file') + '" target="_blank" rel="noopener">' +
       '<span class="cv-fic">' + G.file + '</span><span class="cv-fmeta"><b>' + esc(m.media_name || T('cvKindFile')) + '</b><span>' + esc(fmtSize(m.media_size)) + ' · ' + esc(T('cvDownload')) + '</span></span></a>';
   }
   function ticksHTML(m) {
