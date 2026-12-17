@@ -86,7 +86,12 @@ after(async () => {
 test('health endpoint', async () => {
   const r = await R('GET', '/health');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.data, { ok: true, service: 'socia-backend' });
+  assert.equal(r.data.ok, true);
+  assert.equal(r.data.service, 'socia-backend');
+  // Added for zero-downtime deploys: build version + uptime for post-deploy verification.
+  assert.equal(typeof r.data.version, 'string');
+  assert.ok(r.data.version.length > 0);
+  assert.equal(typeof r.data.uptime_s, 'number');
 });
 
 test('security headers present and X-Powered-By removed', async () => {

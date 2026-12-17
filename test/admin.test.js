@@ -416,15 +416,19 @@ test('user moderation: ban/disable blocks sessions, founder is protected, delete
   // ban a user: existing tokens stop working and login is refused
   const ban = await R('POST', `/api/admin/users/${victim.id}/status`, { token: owner, json: { status: 'banned', reason: 'اختبار' } });
   assert.equal(ban.status, 200, JSON.stringify(ban.data));
+  // Banning bumps token_version, so existing sessions are revoked (401) while login explains the ban (403).
   const me = await R('GET', '/api/me', { token: victim.token });
-  assert.equal(me.status, 403);
-  assert.deepEqual(me.data, { error: 'account_banned' });
+  assert.equal(me.status, 401);
+  assert.deepEqual(me.data, { error: 'session_expired' });
   const login = await R('POST', '/api/auth/login', { json: { username: 'victim.user', password: TEST_PASSWORD } });
   assert.equal(login.status, 403);
   assert.deepEqual(login.data, { error: 'account_banned' });
-  // re-activate restores access
+  // Re-activation requires a fresh sign-in; the revoked token must stay invalid.
   assert.equal((await R('POST', `/api/admin/users/${victim.id}/status`, { token: owner, json: { status: 'active' } })).status, 200);
-  assert.equal((await R('GET', '/api/me', { token: victim.token })).status, 200);
+  assert.equal((await R('GET', '/api/me', { token: victim.token })).status, 401);
+  const relogin = await R('POST', '/api/auth/login', { json: { username: 'victim.user', password: TEST_PASSWORD } });
+  assert.equal(relogin.status, 200, JSON.stringify(relogin.data));
+  assert.equal((await R('GET', '/api/me', { token: relogin.data.token })).status, 200);
   // invalid status rejected
   assert.equal((await R('POST', `/api/admin/users/${victim.id}/status`, { token: owner, json: { status: 'nope' } })).status, 400);
 
