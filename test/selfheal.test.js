@@ -479,3 +479,43 @@ test('db outage alerts are deduplicated while the outage persists and exactly on
     sh2.stop();
   } finally { await c.close(); }
 });
+
+test('S9 regression: real p95/latency and error_rate are stored in sys_metrics and drive thresholds, then recover', async () => {
+  const c = await boot({ SELFHEAL_P95_WARN_MS: '200', SELFHEAL_ERROR_RATE_WARN: '0.25', SELFHEAL_MEM_WARN: '101', SELFHEAL_CPU_WARN: '101' });
+  try {
+    c.sh.setRealtime({ toUser() {}, isOnline() { return false; } });
+    const mw = c.sh.middleware();
+    const fire = (ms, status) => new Promise(resolve => {
+      let finish;
+      const res = { statusCode: status, set() {}, status() { return this; }, json() { return this; }, on(ev, cb) { if (ev === 'finish') finish = cb; } };
+      const req = { path: '/api/feed', method: 'GET', headers: {} };
+      mw(req, res, () => { setTimeout(() => { finish(); resolve(); }, ms); });
+    });
+    // 12 requests: 3 errors (25%) and ~250ms latency (p95 >= 200ms) — all in one HTTP window.
+    await Promise.all([
+      fire(250, 500), fire(250, 500), fire(250, 500),
+      ...Array.from({ length: 9 }, () => fire(250, 200)),
+    ]);
+    const m1 = await c.sh.monitorOnce();
+    assert.equal(m1.req_total, 12);
+    assert.equal(m1.req_errors, 3);
+    assert.ok(m1.p95_ms >= 200, `expected p95_ms >= 200, got ${m1.p95_ms}`);
+    assert.equal(m1.error_rate, 0.25);
+    let row = (await c.pool.query('SELECT req_total, req_errors, p95_ms, error_rate FROM sys_metrics ORDER BY id DESC LIMIT 1')).rows[0];
+    assert.equal(row.req_total, 12); assert.equal(row.req_errors, 3);
+    assert.ok(Number(row.p95_ms) >= 200); assert.equal(Number(row.error_rate), 0.25);
+    const kinds = (await c.pool.query("SELECT kind, status FROM sys_incidents WHERE kind IN ('api_errors','latency_high') ORDER BY kind")).rows;
+    assert.deepEqual(kinds.map(k => k.kind + ':' + k.status).sort(), ['api_errors:open', 'latency_high:open']);
+
+    // Next window is healthy: 12 fast 200s → incidents resolve and the new sample reflects it.
+    await Promise.all(Array.from({ length: 12 }, () => fire(1, 200)));
+    const m2 = await c.sh.monitorOnce();
+    assert.equal(m2.req_total, 12); assert.equal(m2.req_errors, 0); assert.equal(m2.error_rate, 0);
+    assert.ok(m2.p95_ms < 200, `expected p95_ms < 200 after recovery, got ${m2.p95_ms}`);
+    row = (await c.pool.query('SELECT req_total, req_errors, p95_ms, error_rate FROM sys_metrics ORDER BY id DESC LIMIT 1')).rows[0];
+    assert.equal(row.req_total, 12); assert.equal(row.req_errors, 0); assert.equal(Number(row.error_rate), 0);
+    assert.ok(Number(row.p95_ms) < 200);
+    const resolved = (await c.pool.query("SELECT kind, status FROM sys_incidents WHERE kind IN ('api_errors','latency_high') ORDER BY kind")).rows;
+    assert.deepEqual(resolved.map(k => k.kind + ':' + k.status).sort(), ['api_errors:resolved', 'latency_high:resolved']);
+  } finally { await c.close(); }
+});

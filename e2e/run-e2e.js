@@ -35,6 +35,7 @@ const IS_LOCAL = !BASE_ARG;
 const READONLY = args.readonly === true;
 const ALLOW_REMOTE_WRITES = args['allow-remote-writes'] === true && args['confirm-staging-writes'] === 'yes';
 const PREFIX = String(args.prefix || 'e2e').replace(/[^a-z0-9_]/gi, '').slice(0, 12) || 'e2e';
+const PACE_MS = args['pace-ms'] !== undefined ? Math.max(0, Number(args['pace-ms']) || 0) : (IS_LOCAL || READONLY ? 0 : 600);
 const OUT = typeof args.out === 'string' ? args.out : path.join(__dirname, 'e2e-report.json');
 
 if (!IS_LOCAL) {
@@ -74,6 +75,8 @@ let base = BASE_ARG;
 let localCtx = null, localSrv = null;
 
 async function request(method, p, { token, json, form, headers, binary = false } = {}) {
+  // Remote write runs are paced to stay well below the Staging write limiter (60 writes/min/IP).
+  if (!IS_LOCAL && !READONLY && method !== 'GET' && PACE_MS > 0) await new Promise(r => setTimeout(r, PACE_MS));
   const h = Object.assign({}, headers || {});
   if (token) h.Authorization = 'Bearer ' + token;
   let body;
@@ -413,7 +416,8 @@ async function writeFlow() {
     assert.equal(gmsgs.status, 200);
     const gitems = Array.isArray(gmsgs.data) ? gmsgs.data : (gmsgs.data.messages || []);
     assert.ok(gitems.some(m => m.body === 'hello group from e2e'), 'group message visible to member B');
-    const outsider = await request('GET', '/api/groups/' + ctx.groupId + '/messages', { token: (await register(`${PREFIX}_o_${suffix}`, PW, 'Outsider')).token });
+    ctx.outsider = await register(`${PREFIX}_o_${suffix}`, PW, 'Outsider');
+    const outsider = await request('GET', '/api/groups/' + ctx.groupId + '/messages', { token: ctx.outsider.token });
     assert.equal(outsider.status, 404, 'non-member must not read group messages');
   });
 
@@ -468,6 +472,17 @@ async function writeFlow() {
   await step('admin and self-heal: owner login, stats, system health, monitor, permission boundary', async () => {
     const userOnAdmin = await request('GET', '/api/admin/stats', { token: ctx.b.token });
     assert.ok([401, 403].includes(userOnAdmin.status), 'normal user must not access admin API: ' + userOnAdmin.status);
+    if (!IS_LOCAL) {
+      // Remote (Staging) run: we must not know or guess the real owner credentials and the owner
+      // account is not ours to create. Only the boundary checks are meaningful here.
+      const al = await request('POST', '/api/admin/auth/login', { json: { username: OWNER_USER, password: OWNER_PW } });
+      assert.equal(al.status, 401, 'unknown admin credentials must be rejected: ' + al.status);
+      const noTok = await request('GET', '/api/admin/auth/me');
+      assert.equal(noTok.status, 401);
+      const hb = await request('POST', '/api/external-monitor/heartbeat', { json: { status: 'ok' } });
+      assert.ok([401, 403, 503].includes(hb.status), 'external heartbeat without token must be rejected: ' + hb.status);
+      return { remote: true, note: 'owner login / 2FA / self-heal monitor need staging owner secrets: NOT TESTED here' };
+    }
     const al = await request('POST', '/api/admin/auth/login', { json: { username: OWNER_USER, password: OWNER_PW } });
     assert.equal(al.status, 200, JSON.stringify(al.data)); assert.ok(al.data.token); ctx.adminToken = al.data.token;
     const me = await request('GET', '/api/admin/auth/me', { token: ctx.adminToken });
@@ -500,6 +515,41 @@ async function writeFlow() {
     assert.equal(good.ok, true, JSON.stringify(good));
     const bad = await connect('not-a-jwt');
     assert.equal(bad.ok, false); assert.match(bad.error, /unauthorized/i);
+  });
+
+  // Cleanup always runs (also after a failed step) and only removes accounts created by this run,
+  // each account deleting itself through the same public DELETE /api/me used by the app.
+  await step('cleanup: every test account created by this run deletes itself via the API', async () => {
+    const targets = [
+      { name: names.a, creds: [ctx.a && ctx.a, { password: PW2 }, { password: PW }] },
+      { name: names.b, creds: [ctx.b, { password: PW }] },
+      { name: names.c, creds: [ctx.c, { password: PW }] },
+      { name: `${PREFIX}_o_${suffix}`, creds: [ctx.outsider, { password: PW }] },
+    ];
+    const out = {};
+    for (const tgt of targets) {
+      if (!tgt.creds.some(Boolean)) { out[tgt.name] = 'not-created'; continue; }
+      // Account A ends the flow with PW2 (password-change step); the others still use PW.
+      // Each login attempt is also the verification: 401 on every candidate means the account is gone.
+      let state = 'unknown';
+      for (const c of tgt.creds) {
+        if (!c || !c.password) continue;
+        const li = await request('POST', '/api/auth/login', { json: { username: tgt.name, password: c.password } });
+        if (li.status === 200 && li.data.token) {
+          const d = await request('DELETE', '/api/me', { token: li.data.token, json: { password: c.password } });
+          if (d.status === 200) { state = 'deleted'; break; }
+          state = 'delete-failed:' + d.status;
+          break;
+        }
+        if (li.status === 429) { state = 'rate-limited'; break; }
+        state = 'already-gone';
+      }
+      out[tgt.name] = state;
+      if (state !== 'deleted' && state !== 'already-gone' && state !== 'not-created') {
+        throw new Error('cleanup incomplete for ' + tgt.name + ': ' + state);
+      }
+    }
+    return out;
   });
 }
 

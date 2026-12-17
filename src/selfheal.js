@@ -75,7 +75,7 @@ function sanitizeErr(err) {
 function signatureOf(msg) { return sanitizeErr(msg).toLowerCase().replace(/\b\d+\b/g, '#').replace(/[0-9a-f]{8,}/g, '[hex]').replace(/\s+/g, ' ').slice(0, 200); }
 function iso(d) { return new Date(d || Date.now()).toISOString(); }
 
-function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storage = null }) {
+function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storage = null, leader = null }) {
   const baseDir = path.resolve(__dirname, '..');
   const cfg = {
     intervalMs: num(env.SELFHEAL_INTERVAL_MS, 15000),
@@ -119,6 +119,8 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
     alerts: { delivered: 0, failed: 0, lastError: null, lastAt: null, suppressed: 0 },
     fallbackAlerts: new Map(), // dedupe window for DB-down fallback alerts: key -> { at, suppressed }
     dbDownSince: null,
+    // S2: optional leader elector (shared state). null = always leader (single-instance default).
+    isLeader: !leader, skippedTicks: 0, leaderFallbacks: 0,
   };
 
   const doFetch = (...a) => (state.fetchImpl || fetch)(...a);
@@ -626,9 +628,26 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
     if (state._ticking) return null;
     state._ticking = true;
     try {
+      // Only the instance holding the shared leader lease runs self-heal work (alerts, repairs,
+      // incidents). If the elector cannot reach shared state it falls back to local behaviour (true),
+      // so a single instance or a database outage never silently disables monitoring.
+      if (leader) {
+        let ok = true;
+        try { ok = await leader.tryAcquire(); } catch (e) { ok = true; state.leaderFallbacks++; }
+        state.isLeader = ok;
+        if (!ok) { state.skippedTicks++; return null; }
+      } else state.isLeader = true;
       const httpW = collectHttpWindow();
       const m = await sample(override);
-      Object.assign(m, httpW, { upload_failures: httpW.uploadFailures });
+      // The HTTP window uses camelCase internally, while sys_metrics/evaluate use the snake_case
+      // column names (req_total, req_errors, p95_ms, error_rate). Mapping them explicitly keeps both
+      // shapes working: previously these four keys were missing on `m`, so every row stored 0 and
+      // the api_errors / latency_high thresholds could never fire.
+      Object.assign(m, httpW, {
+        req_total: httpW.reqTotal, req_errors: httpW.reqErrors,
+        p95_ms: httpW.p95Ms, error_rate: httpW.errorRate,
+        upload_failures: httpW.uploadFailures,
+      });
       state.loop.reset();
       state.lastMetrics = m; state.lastTickAt = new Date().toISOString(); state.ticks++;
       await saveMetrics(m);
@@ -656,6 +675,7 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
   function stop() {
     state.running = false; if (state.timer) { clearInterval(state.timer); state.timer = null; }
     try { state.loop.disable(); } catch (e) {}
+    if (leader && typeof leader.release === 'function') { try { Promise.resolve(leader.release()).catch(() => {}); } catch (e) {} }
   }
 
   // ---------------- error capture (sanitized) ----------------
@@ -739,7 +759,7 @@ function createSelfHeal({ pool, env = {}, log = console, version = 'dev', storag
   }
 
   async function snapshot() {
-    const out = { monitoring: { running: state.running, interval_ms: cfg.intervalMs, last_tick_at: state.lastTickAt, ticks: state.ticks, last_error: state.lastError, auto_repair: cfg.autoRepair, auto_rollback: cfg.autoRollback, max_attempts: cfg.maxAttempts, backoff_ms: cfg.backoffMs, circuit_threshold: cfg.circuitThreshold, thresholds: { cpu: cfg.cpuWarn, mem: cfg.memWarn, db_latency_ms: cfg.dbLatencyWarnMs, error_rate: cfg.errorRateWarn, p95_ms: cfg.p95WarnMs, disk: cfg.diskWarn, backup_stale_hours: cfg.backupStaleHours } }, alerts: { ...state.alerts, webhook_configured: !!cfg.webhookUrl, log_file: cfg.alertLogFile }, shedding: { active: state.shedding, since: state.shedSince }, realtime: { healthy: realtimeHealthy(), online: onlineCount() }, last_metrics: state.lastMetrics, backup: backupStatus(), releases: await releaseInfo(), supervisor_state: readSupervisorState(), generated_at: new Date().toISOString() };
+    const out = { monitoring: { running: state.running, interval_ms: cfg.intervalMs, last_tick_at: state.lastTickAt, ticks: state.ticks, last_error: state.lastError, auto_repair: cfg.autoRepair, auto_rollback: cfg.autoRollback, max_attempts: cfg.maxAttempts, backoff_ms: cfg.backoffMs, circuit_threshold: cfg.circuitThreshold, thresholds: { cpu: cfg.cpuWarn, mem: cfg.memWarn, db_latency_ms: cfg.dbLatencyWarnMs, error_rate: cfg.errorRateWarn, p95_ms: cfg.p95WarnMs, disk: cfg.diskWarn, backup_stale_hours: cfg.backupStaleHours }, leader: { enabled: !!leader, is_leader: state.isLeader, skipped_ticks: state.skippedTicks, fallbacks: state.leaderFallbacks } }, alerts: { ...state.alerts, webhook_configured: !!cfg.webhookUrl, log_file: cfg.alertLogFile }, shedding: { active: state.shedding, since: state.shedSince }, realtime: { healthy: realtimeHealthy(), online: onlineCount() }, last_metrics: state.lastMetrics, backup: backupStatus(), releases: await releaseInfo(), supervisor_state: readSupervisorState(), generated_at: new Date().toISOString() };
     try {
       const [counts, metrics, incidents, repairs, alerts, approvals, states, errs] = await Promise.all([
         q(`SELECT (SELECT count(*)::int FROM sys_incidents WHERE status IN ('open','repairing')) AS incidents_open,

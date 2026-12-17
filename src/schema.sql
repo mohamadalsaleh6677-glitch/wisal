@@ -484,6 +484,8 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS group_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_messages_group_created ON messages(group_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_unread ON messages(to_id, read_at) WHERE group_id IS NULL;
+-- S4: unread counters / mark-read update need (to_id, from_id) over only unread live 1:1 messages.
+CREATE INDEX IF NOT EXISTS idx_messages_unread_peer ON messages(to_id, from_id) WHERE read_at IS NULL AND group_id IS NULL AND deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS chat_groups(
   id TEXT PRIMARY KEY,
@@ -525,6 +527,21 @@ CREATE TABLE IF NOT EXISTS sys_external_heartbeats(
  consecutive_failures INT NOT NULL DEFAULT 0,
  checked_at TIMESTAMPTZ NOT NULL DEFAULT now(), received_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_sys_ext_hb_received ON sys_external_heartbeats(received_at DESC);
+
+-- ===== S2: shared coordination for multi-instance deployments (SHARED_STATE_DRIVER=pg) =====
+-- Idle in the default memory mode. Shared fixed-window rate-limit buckets and TTL leader locks.
+CREATE TABLE IF NOT EXISTS shared_rate_limits(
+  bucket_key TEXT NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  hits INT NOT NULL DEFAULT 0,
+  reset_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY(bucket_key, window_start));
+CREATE INDEX IF NOT EXISTS idx_shared_rate_limits_reset ON shared_rate_limits(reset_at);
+CREATE TABLE IF NOT EXISTS leader_locks(
+  name TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
 
 -- ===== Server-side sessions (A3): logout revocation + shorter-lived JWTs =====
 CREATE TABLE IF NOT EXISTS user_sessions(

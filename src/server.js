@@ -25,6 +25,7 @@ const { createChatV2 } = require('./chat-v2');
 const { createSocialExtras, parseStoryAudience, saveStoryAudience } = require('./social-extras');
 const http = require('http');
 const { createSelfHeal } = require('./selfheal');
+const { createCoordination } = require('./coordination');
 const crypto = require('crypto');
 const modEngine = require('./moderation');
 
@@ -81,9 +82,12 @@ function parseRange(header, size) {
   return { start, end };
 }
 
-function makeLimiter({ windowMs, limit, skipSuccessfulRequests = false }) {
+function makeLimiter({ windowMs, limit, skipSuccessfulRequests = false, store }) {
   return rateLimit({
     windowMs, limit, skipSuccessfulRequests,
+    // S2: store is only supplied when shared state is enabled (SHARED_STATE_DRIVER=pg). Otherwise
+    // express-rate-limit keeps its built-in per-process MemoryStore (unchanged behaviour).
+    ...(store ? { store } : {}),
     standardHeaders: 'draft-7', legacyHeaders: false,
     handler: (req, res) => {
       res.set('Retry-After', String(Math.ceil(windowMs / 1000)));
@@ -148,6 +152,9 @@ async function createApp(env = process.env) {
   });
   pool.on('error', e => logEvent('error', 'db_idle_client_error', { err: safeError(e) }));
   await pool.query(SCHEMA_SQL);
+  // S2: optional shared coordination (rate-limit store + leader locks) over the existing pg pool.
+  // Defaults to SHARED_STATE_DRIVER=memory (nothing shared); a failing adapter falls back locally.
+  const coordination = createCoordination({ pool, env, log: console });
   const moderation = createModeration({ pool, env, log: console });
   const admin = createAdmin({ pool, env, jwtSecret: JWT_SECRET, log: console, moderation });
   await admin.bootstrapOwner();
@@ -168,7 +175,10 @@ async function createApp(env = process.env) {
   };
   const HTML_TPL = { app: renderTemplate('index.html'), admin: renderTemplate('admin/index.html'), sw: renderTemplate('sw.js') };
   // Self-healing & autonomous monitoring engine (metrics, incidents, guarded repairs, alerts).
-  const selfheal = createSelfHeal({ pool, env, log: console, version: APP_VERSION });
+  const selfheal = createSelfHeal({
+    pool, env, log: console, version: APP_VERSION,
+    leader: coordination.leader('selfheal', { ttlMs: Math.max(3 * Number(env.SELFHEAL_INTERVAL_MS || 15000), 30000) }),
+  });
 
   const app = express();
   app.disable('x-powered-by');
@@ -284,19 +294,24 @@ async function createApp(env = process.env) {
 
   // ---- rate limits ----
   // Baseline API limit (all /api routes), then stricter limits on public read routes and auth/write routes.
-  const apiLimiter = makeLimiter({ windowMs: Number(env.RATE_LIMIT_API_WINDOW_MS || 5 * 60 * 1000), limit: Number(env.RATE_LIMIT_API || 600) });
+  const apiWinMs = Number(env.RATE_LIMIT_API_WINDOW_MS || 5 * 60 * 1000);
+  const publicWinMs = Number(env.RATE_LIMIT_PUBLIC_WINDOW_MS || 60 * 1000);
+  const loginWinMs = Number(env.RATE_LIMIT_AUTH_WINDOW_MS || 15 * 60 * 1000);
+  const registerWinMs = Number(env.RATE_LIMIT_AUTH_WINDOW_MS || 60 * 60 * 1000);
+  const writeWinMs = 60 * 1000;
+  const apiLimiter = makeLimiter({ windowMs: apiWinMs, limit: Number(env.RATE_LIMIT_API || 600), store: coordination.rateLimitStore('api', apiWinMs) });
   // Public (anonymous-friendly) read routes: feed, stories, search, profiles, comments list.
   // Per-IP, so it also throttles scraping/enumeration without affecting signed-in writes.
-  const publicLimiter = makeLimiter({ windowMs: Number(env.RATE_LIMIT_PUBLIC_WINDOW_MS || 60 * 1000), limit: Number(env.RATE_LIMIT_PUBLIC || 240) });
+  const publicLimiter = makeLimiter({ windowMs: publicWinMs, limit: Number(env.RATE_LIMIT_PUBLIC || 240), store: coordination.rateLimitStore('public', publicWinMs) });
   const loginLimiter = makeLimiter({
-    windowMs: Number(env.RATE_LIMIT_AUTH_WINDOW_MS || 15 * 60 * 1000),
-    limit: Number(env.RATE_LIMIT_LOGIN || 10), skipSuccessfulRequests: true,
+    windowMs: loginWinMs,
+    limit: Number(env.RATE_LIMIT_LOGIN || 10), skipSuccessfulRequests: true, store: coordination.rateLimitStore('login', loginWinMs),
   });
   const registerLimiter = makeLimiter({
-    windowMs: Number(env.RATE_LIMIT_AUTH_WINDOW_MS || 60 * 60 * 1000),
-    limit: Number(env.RATE_LIMIT_REGISTER || 10),
+    windowMs: registerWinMs,
+    limit: Number(env.RATE_LIMIT_REGISTER || 10), store: coordination.rateLimitStore('register', registerWinMs),
   });
-  const writeLimiter = makeLimiter({ windowMs: 60 * 1000, limit: Number(env.RATE_LIMIT_WRITE || 60) });
+  const writeLimiter = makeLimiter({ windowMs: writeWinMs, limit: Number(env.RATE_LIMIT_WRITE || 60), store: coordination.rateLimitStore('write', writeWinMs) });
   app.use('/api', apiLimiter);
 
   // ---- auth helpers ----
@@ -715,31 +730,44 @@ async function createApp(env = process.env) {
   }));
 
   app.get('/api/users/:username', publicLimiter, ah(async (req, res) => {
-    const { rows } = await pool.query("SELECT * FROM users WHERE username=$1 AND moderation_status='active'", [req.params.username]);
-    if (!rows[0]) return res.status(404).json({ error: 'not_found' });
-    const u = rows[0];
     const viewer = await viewerFromReq(req);
     const viewerId = viewer && viewer.id ? viewer.id : null;
-    // A block in either direction makes the profile invisible to the other side (no hint about which side blocked).
-    if (viewerId && await isBlockedBetween(viewerId, u.id)) return res.status(404).json({ error: 'not_found' });
-    const isFollowing = viewerId ? !!(await pool.query(
-      "SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='accepted'", [viewerId, u.id])).rows[0] : false;
-    const followPending = viewerId ? !!(await pool.query(
-      "SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND status='pending'", [viewerId, u.id])).rows[0] : false;
-    // Private accounts: only the owner and accepted followers may see their posts.
-    const locked = !!u.is_private && !(viewerId && (viewerId === u.id || isFollowing));
-    const n = async (q, params = [u.id]) => +(await pool.query(q, params)).rows[0].n;
+    // One round-trip for the profile: row + block check (either direction hides the profile, no hint
+    // which side blocked) + follow relation + privacy-gated counts and pinned ids. Private accounts
+    // stay locked unless the viewer is the owner or an accepted follower.
+    const { rows } = await pool.query(
+      `WITH u AS (
+         SELECT * FROM users WHERE username=$1 AND moderation_status='active'
+       ), rel AS (
+         SELECT
+           EXISTS(SELECT 1 FROM follows f, u WHERE f.follower_id=$2 AND f.following_id=u.id AND f.status='accepted') AS is_following,
+           EXISTS(SELECT 1 FROM follows f, u WHERE f.follower_id=$2 AND f.following_id=u.id AND f.status='pending') AS follow_pending,
+           EXISTS(SELECT 1 FROM user_blocks b, u WHERE $2::int IS NOT NULL AND ((b.blocker_id=$2 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$2))) AS blocked
+       ), vis AS (
+         SELECT rel.*, (NOT COALESCE(u.is_private, FALSE) OR ($2::int IS NOT NULL AND ($2::int = u.id OR rel.is_following))) AS can_see
+         FROM u, rel
+       )
+       SELECT u.*, v.blocked, v.is_following, v.follow_pending, v.can_see,
+              CASE WHEN v.can_see THEN (SELECT count(*)::int FROM posts p WHERE p.user_id=u.id AND p.moderation_status='approved') ELSE 0 END AS posts_count,
+              (SELECT count(*)::int FROM follows f WHERE f.following_id=u.id AND f.status='accepted') AS followers_count,
+              (SELECT count(*)::int FROM follows f WHERE f.follower_id=u.id AND f.status='accepted') AS following_count,
+              CASE WHEN v.can_see THEN COALESCE((SELECT array_agg(x.id ORDER BY x.pinned_at DESC) FROM (
+                  SELECT p.id, p.pinned_at FROM posts p WHERE p.user_id=u.id AND p.moderation_status='approved' AND p.pinned_at IS NOT NULL
+                  ORDER BY p.pinned_at DESC LIMIT 3) x), ARRAY[]::text[]) ELSE ARRAY[]::text[] END AS pinned_ids
+       FROM u, vis v`, [req.params.username, viewerId]);
+    const u = rows[0];
+    if (!u || u.blocked) return res.status(404).json({ error: 'not_found' });
+    const locked = !!u.is_private && !u.can_see;
     res.json({
       ...pub(u),
       locked,
-      is_following: isFollowing,
-      follow_pending: followPending,
-      posts: locked ? 0 : await n("SELECT count(*) n FROM posts WHERE user_id=$1 AND moderation_status='approved'"),
-      followers: await n("SELECT count(*) n FROM follows WHERE following_id=$1 AND status='accepted'"),
-      following: await n("SELECT count(*) n FROM follows WHERE follower_id=$1 AND status='accepted'"),
+      is_following: !!u.is_following,
+      follow_pending: !!u.follow_pending,
+      posts: locked ? 0 : u.posts_count,
+      followers: u.followers_count,
+      following: u.following_count,
       // Pinned posts (max 3 by API): only approved ones, never leaked for a locked profile.
-      pinned: locked ? [] : (await pool.query(
-        "SELECT id FROM posts WHERE user_id=$1 AND moderation_status='approved' AND pinned_at IS NOT NULL ORDER BY pinned_at DESC LIMIT 3", [u.id])).rows.map(r => r.id),
+      pinned: locked ? [] : (u.pinned_ids || []),
     });
   }));
   // Followers / following lists (accepted follows only). Private accounts show the list only to the
@@ -1313,15 +1341,18 @@ async function createApp(env = process.env) {
     if (req.query.with !== undefined) {
       const other = int(req.query.with, -1);
       if (other <= 0) return res.status(400).json({ error: 'invalid with' });
-      if (await isBlockedBetween(req.user.id, other)) return res.status(403).json({ error: 'blocked' });
+      // Single round-trip: block check and thread fetch together; nothing is returned when blocked.
       const { rows } = await pool.query(
-        `SELECT m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m.media_mime,m.media_name,m.media_size,
-                m.duration_seconds,m.reply_to,m.delivered_at,m.read_at,m.deleted_at,m.created_at,
-                u.username,u.display_name,u.avatar_url
-         FROM messages m JOIN users u ON u.id=m.from_id
-         WHERE m.group_id IS NULL AND ((m.from_id=$1 AND m.to_id=$2) OR (m.from_id=$2 AND m.to_id=$1))
-         ORDER BY m.created_at ASC LIMIT 200`, [req.user.id, other]);
-      return res.json(rows.map(maskMsg));
+        `SELECT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=$1)) AS blocked,
+                COALESCE((SELECT json_agg(x) FROM (
+                  SELECT m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m.media_mime,m.media_name,m.media_size,
+                         m.duration_seconds,m.reply_to,m.delivered_at,m.read_at,m.deleted_at,m.created_at,
+                         u.username,u.display_name,u.avatar_url
+                  FROM messages m JOIN users u ON u.id=m.from_id
+                  WHERE m.group_id IS NULL AND ((m.from_id=$1 AND m.to_id=$2) OR (m.from_id=$2 AND m.to_id=$1))
+                  ORDER BY m.created_at ASC LIMIT 200) x), '[]'::json) AS items`, [req.user.id, other]);
+      if (rows[0].blocked) return res.status(403).json({ error: 'blocked' });
+      return res.json(rows[0].items.map(maskMsg));
     }
     const { rows } = await pool.query(
       `SELECT m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m.media_mime,m.media_name,m.media_size,
@@ -1648,7 +1679,7 @@ ${image ? `<img src="${esc(image)}" alt="" style="display:block;width:100%;borde
     return done;
   };
 
-  return { app, pool, storage, realtime, version: APP_VERSION, runRetention };
+  return { app, pool, storage, realtime, coordination, version: APP_VERSION, runRetention };
 }
 
 async function main() {
@@ -1664,7 +1695,17 @@ async function main() {
   if (ctx.app.locals.selfheal) ctx.app.locals.selfheal.start();
   // Retention runs shortly after boot and then every RETENTION_INTERVAL_MS (default 6h). Disable with RETENTION_ENABLED=false.
   const retentionEvery = Math.max(10 * 60 * 1000, Number(process.env.RETENTION_INTERVAL_MS || 6 * 3600 * 1000));
-  const retentionTick = () => ctx.runRetention().then(r => log.info('retention_done', r)).catch(e => logEvent('warn', 'retention_failed', { err: safeError(e) }));
+  // S2: with shared state, only the instance holding the retention lease runs the job.
+  const retentionLeader = ctx.coordination.leader('retention', { ttlMs: Math.max(2 * retentionEvery, 60000) });
+  const retentionTick = async () => {
+    if (retentionLeader) {
+      let ok = true;
+      try { ok = await retentionLeader.tryAcquire(); } catch (e) { ok = true; }
+      if (!ok) { log.info('retention_skipped_not_leader', {}); return; }
+    }
+    try { log.info('retention_done', await ctx.runRetention()); }
+    catch (e) { logEvent('warn', 'retention_failed', { err: safeError(e) }); }
+  };
   let retentionTimer = null;
   if (process.env.RETENTION_ENABLED !== 'false') {
     retentionTimer = setTimeout(() => { retentionTick(); retentionTimer = setInterval(retentionTick, retentionEvery); }, 60 * 1000);
