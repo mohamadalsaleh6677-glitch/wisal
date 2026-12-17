@@ -55,6 +55,17 @@ test('CSP on / and /admin/ forbids inline scripts and inline event handlers', as
   }
 });
 
+test('Permissions-Policy restricts powerful features to same-origin camera/microphone only', async () => {
+  for (const p of ['/', '/admin/', '/api/public-settings']) {
+    const r = await fetch(base + p);
+    const pp = r.headers.get('permissions-policy') || '';
+    assert.match(pp, /camera=\(self\)/, p + ': camera policy missing');
+    assert.match(pp, /microphone=\(self\)/, p + ': microphone policy missing');
+    assert.match(pp, /geolocation=\(\)/, p + ': geolocation must be disabled');
+    assert.match(pp, /payment=\(\)/, p + ': payment must be disabled');
+  }
+});
+
 test('HTML pages contain no inline <script> blocks, no on* handlers and no javascript: URLs', () => {
   const files = ['index.html', 'admin/index.html'];
   for (const f of files) {

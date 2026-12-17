@@ -260,6 +260,11 @@ async function createApp(env = process.env) {
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     hsts: IS_PROD ? { maxAge: 15552000, includeSubDomains: true } : false,
   }));
+  // L4: the app only needs camera/microphone for same-origin calls and voice notes.
+  app.use((req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(), payment=()');
+    next();
+  });
 
   // ---- CORS: same-origin always allowed, cross-origin only for configured origins ----
   const allowedOrigins = String(env.APP_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -885,6 +890,9 @@ async function createApp(env = process.env) {
     res.set('X-Feed-Mode', cursorMode ? 'keyset' : 'offset');
     res.json(out.map(r => {
       const priv = !!r._author_private; delete r._author_private; delete r._cursor_ts;
+      // L1: the uploader's original filename can contain personal data; it is only needed internally
+      // (MIME fallback / admin view) and is not part of the public feed representation.
+      delete r.original_filename;
       r.media_url = mediaUrlFor(r.media_path, priv);
       return r;
     }));
@@ -949,6 +957,7 @@ async function createApp(env = process.env) {
     });
     const authorPriv = !!(await pool.query('SELECT is_private FROM users WHERE id=$1', [req.user.id])).rows[0]?.is_private;
     const body = { ...rows[0], media_url: mediaUrlFor(mediaPath, authorPriv || status !== 'approved'), username: req.user.username, item_id: item.id };
+    delete body.original_filename;
     if (status === 'review') {
       return res.status(202).json({ ...body, pending_review: true, moderation: moderationView(result) });
     }

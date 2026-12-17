@@ -57,25 +57,31 @@ function signedMediaPath(p, opts) {
 //   unreferenced / unknown        -> private (deny by default)
 async function resolveMediaAccess(pool, name) {
   const mediaPath = '/media/' + name;
-  const msg = (await pool.query(
-    'SELECT from_id, to_id, group_id FROM messages WHERE media_path=$1 ORDER BY created_at DESC LIMIT 1', [mediaPath])).rows[0];
-  if (msg) return { scope: 'private', kind: 'message', path: mediaPath, fromId: msg.from_id, toId: msg.to_id, groupId: msg.group_id };
-  const post = (await pool.query(
-    `SELECT bool_or(u.is_private OR p.moderation_status <> 'approved' OR u.moderation_status <> 'active') AS needs_auth
-       FROM posts p JOIN users u ON u.id=p.user_id WHERE p.media_path=$1`, [mediaPath])).rows[0];
-  if (post && post.needs_auth !== null && post.needs_auth !== undefined) {
-    return { scope: post.needs_auth ? 'private' : 'public', kind: 'post', path: mediaPath };
+  // M6: one round-trip instead of four sequential queries per media request. Precedence is
+  // unchanged: message -> post -> story -> avatar/icon -> unknown (private).
+  const { rows } = await pool.query(
+    `SELECT
+       (SELECT row_to_json(m) FROM (
+          SELECT from_id, to_id, group_id FROM messages WHERE media_path=$1 ORDER BY created_at DESC LIMIT 1
+        ) m) AS message,
+       (SELECT CASE WHEN count(*) = 0 THEN NULL
+                    WHEN bool_or(u.is_private OR p.moderation_status <> 'approved' OR u.moderation_status <> 'active') THEN 'private'
+                    ELSE 'public' END
+          FROM posts p JOIN users u ON u.id=p.user_id WHERE p.media_path=$1) AS post_scope,
+       (SELECT CASE WHEN count(*) = 0 THEN NULL
+                    WHEN bool_or(u.is_private OR s.moderation_status <> 'approved' OR u.moderation_status <> 'active'
+                                 OR s.created_at <= now() - interval '24 hours' OR s.audience <> 'public') THEN 'private'
+                    ELSE 'public' END
+          FROM stories s JOIN users u ON u.id=s.user_id WHERE s.media_path=$1) AS story_scope,
+       EXISTS(SELECT 1 FROM users WHERE avatar_url=$1 OR cover_url=$1 UNION ALL SELECT 1 FROM conversation_prefs WHERE icon_url=$1) AS avatar`,
+    [mediaPath]);
+  const r = rows[0] || {};
+  if (r.message) {
+    return { scope: 'private', kind: 'message', path: mediaPath, fromId: r.message.from_id, toId: r.message.to_id, groupId: r.message.group_id };
   }
-  const story = (await pool.query(
-    `SELECT bool_or(u.is_private OR s.moderation_status <> 'approved' OR u.moderation_status <> 'active'
-                    OR s.created_at <= now() - interval '24 hours' OR s.audience <> 'public') AS needs_auth
-       FROM stories s JOIN users u ON u.id=s.user_id WHERE s.media_path=$1`, [mediaPath])).rows[0];
-  if (story && story.needs_auth !== null && story.needs_auth !== undefined) {
-    return { scope: story.needs_auth ? 'private' : 'public', kind: 'story', path: mediaPath };
-  }
-  const avatar = (await pool.query(
-    `SELECT 1 FROM users WHERE avatar_url=$1 OR cover_url=$1 UNION ALL SELECT 1 FROM conversation_prefs WHERE icon_url=$1 LIMIT 1`, [mediaPath])).rows[0];
-  if (avatar) return { scope: 'public', kind: 'avatar', path: mediaPath };
+  if (r.post_scope) return { scope: r.post_scope, kind: 'post', path: mediaPath };
+  if (r.story_scope) return { scope: r.story_scope, kind: 'story', path: mediaPath };
+  if (r.avatar) return { scope: 'public', kind: 'avatar', path: mediaPath };
   return { scope: 'private', kind: 'unknown', path: mediaPath };
 }
 
