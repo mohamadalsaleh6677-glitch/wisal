@@ -50,6 +50,7 @@ var S = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width
 var IC = {
   download: S + '<path d="M12 3v12m0 0 4.2-4.2M12 15l-4.2-4.2M4 20h16"/></svg>',
   phone: S + '<rect x="6.5" y="2.5" width="11" height="19" rx="3"/><path d="M11 18.5h2"/></svg>',
+  translate: S + '<path d="M3.5 5.5h9M8 3.2v2.3M10.8 5.5c-.9 3.5-3.2 6.3-6.8 8.1M5.6 5.5c.8 3.3 3 5.9 6.1 7.7"/><path d="m13.4 20.5 3.5-8.6 3.5 8.6M14.7 17.6h4.4"/>' + '</svg>',
   home: S + '<path d="M3 10.6 12 3.2l9 7.4V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
   search: S + '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.9-3.9"/></svg>',
   plus: S + '<path d="M12 5v14M5 12h14"/></svg>',
@@ -155,7 +156,7 @@ var ME = { id: null, u: '', name: '', founder: false, private: false, avatar: nu
 var USERS = {}, USER_IDS = {}, POSTS = [], STORIES = [], THREADS = [], NOTIFS = [], DIRECTORY = [];
 var state = {
   cur: 'home', exploreFilter: 'all', commTab: 'tags', notifFilter: 'all', ptab: 'posts',
-  liked: {}, saved: {}, following: {}, requested: {}, comments: {}, muted: true,
+  liked: {}, saved: {}, following: {}, requested: {}, likeBusy: {}, followBusy: {}, comments: {}, muted: true,
   menuPost: null, cmtTarget: null, shareCtx: null, captionTarget: null, curThread: null,
   seenPostIds: {}, booted: false, hasPosts: false, postsError: false, storyPos: 0, reelBuilt: false, activeReel: -1,
   viewed: {}, collections: [], colActive: null, colItems: null, colPickPost: null
@@ -362,6 +363,7 @@ function submitAuth() {
 }
 function enterApp() {
   document.body.classList.add('authed');
+  loadTrCfg(); loadFollowState();
   renderProfileHeader(); renderRail();
   go('home');
   loadProfile(); loadPosts();
@@ -372,9 +374,10 @@ function clearSession() {
   CF.ids = []; CF.users = []; AUD.ids = []; AUD.users = [];
   POSTS = []; STORIES = []; THREADS = []; NOTIFS = []; DIRECTORY = [];
   USERS = {}; USER_IDS = {};
+  TR.items = {}; TR.memo = {};
   state = {
     cur: 'home', exploreFilter: 'all', commTab: 'tags', notifFilter: 'all', ptab: 'posts',
-    liked: {}, saved: {}, following: {}, comments: {}, muted: true,
+    liked: {}, saved: {}, following: {}, requested: {}, likeBusy: {}, followBusy: {}, comments: {}, muted: true,
     menuPost: null, cmtTarget: null, shareCtx: null, captionTarget: null, curThread: null,
     seenPostIds: {}, booted: true, hasPosts: false, postsError: false, storyPos: 0, reelBuilt: false, activeReel: -1,
     viewed: {}, collections: [], colActive: null, colItems: null, colPickPost: null
@@ -438,8 +441,15 @@ document.addEventListener('click', function (e) {
     .then(function (r) { return jsonOf(r).then(function (j) { return { ok: r.ok, data: j || {} }; }); })
     .then(function (res) {
       if (!res.ok) throw 0;
+      // Accepting X's request means X now follows ME: it changes my follower count only, never my own
+      // outgoing follow state (state.following / state.requested describe accounts I follow). Counts are
+      // reconciled from the server by loadProfile() right after.
+      if (act === 'accept' && ME.stats && typeof ME.stats.followers === 'number') {
+        ME.stats.followers += 1;
+        var sf = $('#stFollowers'); if (sf) sf.textContent = fmt(ME.stats.followers);
+      }
       toast(tr(act === 'accept' ? 'followAccepted' : 'followRejected'), 'ok');
-      loadNotifications(); loadPosts();
+      loadNotifications(); loadPosts(); loadProfile(); loadDirectory();
     }).catch(function () { b.disabled = false; toast(tr('followFail'), 'err'); });
 });
 function askLogout() {
@@ -571,7 +581,7 @@ function postHTML(p, i) {
     '<button class="mute" type="button" data-act="mute" aria-label="' + esc(tr('reelsMuteAria')) + '">' + IC.mute + '</button>';
   var body = media
     ? '<div class="post-media" data-act="media"><div class="burst">' + IC.heart + '</div>' + media + '</div>'
-    : '<div class="post-text">' + esc(p.cap || '') + '</div>';
+    : '<div class="post-text" dir="auto">' + esc(p.cap || '') + '</div>' + trControl('p', p.id, p.cap || '', ' tr-post');
   var nameHTML = esc(p.u) + (founder ? '<span class="vbadge">' + IC.verified + '</span>' : '');
   var head = own
     ? '<button class="ring" type="button" data-act="profile" aria-label="' + esc(tr('navProfile')) + '"><span class="in">' + avHTML(p) + '</span></button><div class="who"><button class="puser" type="button" data-act="profile">' + nameHTML + '</button><span class="ptime">' + esc(timeAgo(p.created_at)) + '</span></div>'
@@ -589,7 +599,7 @@ function postHTML(p, i) {
       '<button class="act save' + (saved ? ' saved' : '') + '" type="button" data-act="save" aria-label="' + esc(tr('postSaveAria')) + '" aria-pressed="' + saved + '">' + IC.save + '</button>' +
     '</div>' +
     '<div class="post-likes" data-likes>' + esc(tr('postLikes', { n: fmt(p.likes) })) + '</div>' +
-    (p.kind !== 'text' && p.cap ? '<div class="post-cap"><b>' + esc(p.u) + '</b>' + tagsHTML(p.cap) + '</div>' : '') +
+    (p.kind !== 'text' && p.cap ? '<div class="post-cap"><b>' + esc(p.u) + '</b><span dir="auto">' + tagsHTML(p.cap) + '</span>' + trControl('p', p.id, p.cap) + '</div>' : '') +
     '<button class="post-comments-link" type="button" data-act="comment">' + esc(tr('postViewComments', { n: fmt(p.comments) })) + '</button>' +
     '<div class="post-foot">' + esc(fullDate(p.created_at)) + '<span class="pviews" data-views>' + ((p.view_count > 0 || own) ? ' · ' + esc(tr('postViews', { n: fmt(p.view_count || 0) })) : '') + '</span></div>' +
   '</article>';
@@ -701,12 +711,22 @@ function syncPostUI(id) {
 function toggleLike(id) {
   var p = findPost(id); if (!p) return;
   if (!token()) { toast(tr('loginFirst'), 'err'); return; }
+  // One like/unlike request per post at a time: a rapid double tap must not race the first request.
+  state.likeBusy = state.likeBusy || {};
+  if (state.likeBusy[id]) return;
   var now = !state.liked[id];
+  state.likeBusy[id] = true;
   state.liked[id] = now; p.likes = Math.max(0, (p.likes || 0) + (now ? 1 : -1));
   syncPostUI(id);
-  api('/api/posts/' + encodeURIComponent(id) + '/like', now ? 'POST' : 'DELETE').then(function (r) { if (!r.ok) throw 0; }).catch(function () {
+  api('/api/posts/' + encodeURIComponent(id) + '/like', now ? 'POST' : 'DELETE').then(function (r) {
+    return jsonOf(r).then(function (j) { return { ok: r.ok, data: j || {} }; });
+  }).then(function (res) {
+    if (!res.ok) throw 0;
+    // Reconcile with the authoritative count from the server (likes by other people may have landed meanwhile).
+    if (typeof res.data.likes === 'number') { p.likes = res.data.likes; syncPostUI(id); }
+  }).catch(function () {
     state.liked[id] = !now; p.likes = Math.max(0, (p.likes || 0) + (now ? -1 : 1)); syncPostUI(id); toast(tr('likeError'), 'err');
-  });
+  }).then(function () { delete state.likeBusy[id]; });
 }
 function toggleSave(id) {
   var p = findPost(id); if (!p) return;
@@ -1170,6 +1190,102 @@ function saveCaption() {
   }).catch(function () { toast(tr('errGeneric'), 'err'); }).then(function () { btn.disabled = false; });
 }
 
+/* ---------- on-demand translation (ar <-> en) ---------- */
+// Real translations only. /api/features tells the client whether the server has a provider configured;
+// with the default (no provider) the controls never render. Nothing is translated automatically, the
+// original text always stays on screen, and the same text is never requested twice from this page.
+var TR = { cfg: { enabled: false, provider: 'none', max_chars: 2000 }, items: {}, memo: {} };
+var trCfgReq = null;
+function loadTrCfg() {
+  if (trCfgReq) return trCfgReq;
+  trCfgReq = fetch('/api/features').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    var c = d && d.translation;
+    if (!c) { trCfgReq = null; return; }
+    var was = TR.cfg.enabled;
+    TR.cfg = { enabled: !!c.enabled, provider: c.provider || 'none', external: !!c.external, max_chars: Number(c.max_chars) || 2000 };
+    if (TR.cfg.enabled && !was && token() && document.body.classList.contains('authed')) rerenderDynamic();
+  }).catch(function () { trCfgReq = null; });
+  return trCfgReq;
+}
+// Count the letters of the language the reader would need translated: Latin letters for an Arabic UI,
+// Arabic letters for an English UI. Two or more letters means there is something to translate.
+function trCountLetters(text, target) {
+  var s = String(text || ''), n = 0, i, c;
+  for (i = 0; i < s.length; i++) {
+    c = s.charCodeAt(i);
+    if (target === 'ar') { if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) n++; }
+    else if (target === 'en') { if (c >= 0x0621 && c <= 0x064A) n++; }
+  }
+  return n;
+}
+function trNeeds(text, target) { return trCountLetters(text, target) >= 2; }
+// Builds the control for one piece of text (a comment, a post caption or a reel description). The wrapper
+// is always emitted for eligible text so paintTr() can update every copy (feed + reels) in place.
+function trControl(kind, id, text, extraCls) {
+  if (!TR.cfg.enabled || !token() || !text || id == null) return '';
+  var target = lang;
+  if (target !== 'ar' && target !== 'en') return '';
+  if (!trNeeds(text, target)) return '';
+  if (String(text).length > TR.cfg.max_chars) return '';
+  var key = kind + '|' + id;
+  var item = TR.items[key];
+  if (!item || item.target !== target || item.text !== text) {
+    var memo = TR.memo[target + '\u0000' + text];
+    item = { key: key, target: target, text: text, status: memo ? 'done' : 'idle', translated: memo ? memo.translated : '', same: !!(memo && memo.same), open: true };
+    TR.items[key] = item;
+  }
+  return '<span class="tr-wrap' + (extraCls || '') + '" data-tr-wrap="' + esc(key) + '">' + trInner(item) + '</span>';
+}
+function trInner(item) {
+  var label = tr('translate'), busy = false;
+  if (item.status === 'loading') { label = tr('trLoading'); busy = true; }
+  else if (item.status === 'done' && item.open) label = tr('trHide');
+  else if (item.status === 'done') label = tr('trShow');
+  var done = item.status === 'done';
+  var aria = item.status === 'idle' ? tr('translateAria') : label; // Translate text / Translating… / Hide translation / Show translation
+  var html = '<button class="tr-btn" type="button" data-tr="' + esc(item.key) + '"' + (busy ? ' disabled aria-busy="true"' : '') + (done ? ' aria-expanded="' + (item.open ? 'true' : 'false') + '"' : '') + ' aria-label="' + esc(aria) + '">' + IC.translate + '<span>' + esc(label) + '</span></button>';
+  if (done && item.open) {
+    html += item.same
+      ? '<span class="tr-note">' + esc(tr('trSameLang')) + '</span>'
+      : '<div class="tr-box"><span class="tr-label">' + IC.translate + esc(tr('trResultLabel')) + '</span><div class="tr-text" dir="auto">' + esc(item.translated) + '</div>'
+        + (TR.cfg.external ? '<span class="tr-note">' + esc(tr('trExternalNote')) + '</span>' : '') + '</div>';
+  }
+  return html;
+}
+function paintTr(key) {
+  var item = TR.items[key]; if (!item) return;
+  $$('[data-tr-wrap="' + cssEsc(key) + '"]').forEach(function (el) { el.innerHTML = trInner(item); });
+}
+function onTrClick(key) {
+  var item = TR.items[key]; if (!item) return;
+  if (item.status === 'loading') return;
+  if (item.status === 'done') { item.open = !item.open; paintTr(key); return; }
+  item.status = 'loading'; paintTr(key);
+  api('/api/translate', 'POST', { text: item.text, target: item.target }).then(function (r) {
+    return jsonOf(r).then(function (j) { return { ok: r.ok, status: r.status, data: j || {} }; });
+  }).then(function (res) {
+    if (res.ok && res.data && typeof res.data.translated === 'string') {
+      item.status = 'done'; item.translated = res.data.translated; item.same = !!res.data.same_language; item.open = true;
+      TR.memo[item.target + '\u0000' + item.text] = { translated: item.translated, same: item.same };
+      paintTr(key);
+      return;
+    }
+    item.status = 'idle';
+    if (res.status === 503) {
+      // No provider on the server (or it was switched off): remove every control, never show a fake result.
+      TR.cfg.enabled = false;
+      $$('[data-tr-wrap]').forEach(function (el) { el.innerHTML = ''; });
+      toast(tr('trUnavailable'), 'err');
+      return;
+    }
+    paintTr(key);
+    if (res.status === 401) toast(tr('loginFirst'), 'err');
+    else if (res.status === 429) toast(tr('trRateLimited'), 'err');
+    else if (res.status === 413) toast(tr('trTooLong'), 'err');
+    else toast(tr('trError'), 'err');
+  }).catch(function () { item.status = 'idle'; paintTr(key); toast(tr('errNetwork'), 'err'); });
+}
+
 /* ---------- comments ---------- */
 function openComments(id) {
   state.cmtTarget = id;
@@ -1195,7 +1311,7 @@ function renderComments() {
     var canDel = c.id && (c.uid === ME.id || (post && post.uid && post.uid === ME.id));
     return '<div class="cmt">' + avHTML(c.u) + '<div class="ct"><div class="cmt-head"><b>' + esc(c.u) + '</b>' +
       (canDel ? '<button class="cmt-del" type="button" data-cdel="' + esc(c.id) + '" aria-label="' + esc(tr('commentDelete')) + '">' + esc(tr('commentDelete')) + '</button>' : '') +
-      '</div>' + esc(c.t) + '<div class="cm">' + esc(c.time) + '</div></div></div>';
+      '</div><span class="cmt-text" dir="auto">' + esc(c.t) + '</span>' + trControl('c', c.id, c.t) + '<div class="cm">' + esc(c.time) + '</div></div></div>';
   }).join('') : '<div class="empty" style="padding:26px 12px"><span class="empty-ic">' + IC.comment + '</span><span>' + esc(tr('commentsEmpty')) + '</span></div>';
 }
 function sendComment() {
@@ -1260,12 +1376,12 @@ function acctHTML(u, showFollow) {
   rememberUser(u);
   var x = USERS[u.username];
   var isMe = x.username === ME.u;
-  var fol = !!state.following[x.username];
+  var fol = !!state.following[x.username], req = !fol && !!state.requested[x.username];
   return '<div class="acct">' +
     '<button class="acct-link" type="button" data-chat-user="' + esc(x.username) + '" aria-label="' + esc(tr('menuMessage') + ' ' + x.username) + '">' + avHTML(x) +
       '<span class="meta"><span class="nm">' + esc(x.username) + (x.is_founder ? '<span class="vbadge">' + IC.verified + '</span>' : '') + '</span><span class="sb">' + esc(x.display_name || '') + '</span></span>' +
     '</button>' +
-    (showFollow && !isMe ? '<button class="followbtn' + (fol ? ' ing' : '') + '" type="button" data-follow="' + esc(x.username) + '" data-uid="' + esc(x.id || '') + '">' + esc(tr(fol ? 'following' : 'follow')) + '</button>' : '') +
+    (showFollow && !isMe ? '<button class="followbtn' + (fol ? ' ing' : (req ? ' req' : '')) + '" type="button" data-follow="' + esc(x.username) + '" data-uid="' + esc(x.id || '') + '">' + esc(tr(fol ? 'following' : (req ? 'followRequested' : 'follow'))) + '</button>' : '') +
   '</div>';
 }
 function cellHTML(p) {
@@ -1347,30 +1463,56 @@ function openFeedPost(id) {
     if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   });
 }
+function loadFollowState() {
+  // After a reload the Follow buttons must reflect real relationships: accepted follows and outgoing
+  // requests still pending on private accounts.
+  if (!token() || !ME.u) return;
+  api('/api/me/following').then(function (r) { return r.ok ? r.json() : null; }).then(function (rows) {
+    if (!Array.isArray(rows)) return;
+    rows.forEach(function (x) {
+      if (!x || !x.username) return;
+      if (x.status === 'accepted') { state.following[x.username] = true; state.requested[x.username] = false; }
+      else if (x.status === 'pending') { state.following[x.username] = false; state.requested[x.username] = true; }
+      rememberUser(x);
+    });
+    $$('[data-follow]').forEach(function (b) { syncFollowUI(b.getAttribute('data-follow')); });
+    renderRail();
+  }).catch(function () {});
+}
 function toggleFollow(username, uid) {
   if (!username) return;
   if (!token()) { toast(tr('loginFirst'), 'err'); return; }
   if (!uid) uid = (USERS[username] && USERS[username].id) || USER_IDS[username];
   if (!uid) { toast(tr('followError'), 'err'); return; }
+  state.followBusy = state.followBusy || {};
+  if (state.followBusy[username]) return; // one in-flight request per account
   if (state.requested[username]) { toast(tr('followRequested'), 'ok'); return; }
   var next = !state.following[username];
+  state.followBusy[username] = true;
+  // Remember whether the server already counted this account as a follower, so my "Following" counter moves once.
+  var wasFollowing = !!state.following[username];
   state.following[username] = next; syncFollowUI(username);
   api('/api/users/' + encodeURIComponent(uid) + '/follow', next ? 'POST' : 'DELETE').then(function (r) {
     return jsonOf(r).then(function (j) { return { ok: r.ok, status: r.status, data: j || {} }; });
   }).then(function (res) {
     if (!res.ok) throw res;
     if (next && res.data.requested) {
-      // Private account: the follow is pending until the owner accepts it.
+      // Private account: the follow is pending until the owner accepts it (not counted as following yet).
       state.following[username] = false; state.requested[username] = true; syncFollowUI(username);
       toast(tr('followRequested'), 'ok'); renderRail(); return;
     }
     state.requested[username] = false;
+    if (ME.stats && typeof ME.stats.following === 'number') {
+      // next !== wasFollowing here: +1 on follow, -1 on unfollow, never below zero.
+      ME.stats.following = Math.max(0, ME.stats.following + (next ? 1 : -1));
+      var sg = $('#stFollowing'); if (sg) sg.textContent = fmt(ME.stats.following);
+    }
     toast(next ? tr('followToast', { u: username }) : tr('unfollowToast', { u: username }), 'ok');
     renderRail();
   }).catch(function (e) {
-    state.following[username] = !next; syncFollowUI(username); renderRail();
+    state.following[username] = wasFollowing; syncFollowUI(username); renderRail();
     toast(e && e.status === 403 && e.data && e.data.error === 'blocked' ? tr('errBlocked') : tr('followError'), 'err');
-  });
+  }).then(function () { delete state.followBusy[username]; });
 }
 function syncFollowUI(username) {
   $$('[data-follow]').forEach(function (b) {
@@ -1412,7 +1554,7 @@ function buildReels() {
         '<div class="ruser">' + avHTML(p) + '<span>' + esc(p.u) + '</span>' +
           (own ? '' : '<button class="followbtn' + (fol ? ' ing' : '') + '" type="button" data-follow="' + esc(p.u) + '" data-uid="' + esc(p.uid || '') + '">' + esc(tr(fol ? 'following' : 'follow')) + '</button>') +
         '</div>' +
-        (p.cap ? '<div class="rcap">' + tagsHTML(p.cap) + '</div>' : '') +
+        (p.cap ? '<div class="rcap" dir="auto">' + tagsHTML(p.cap) + '</div>' + trControl('p', p.id, p.cap) : '') +
         '<div class="rmusic">' + IC.music + '<span>' + esc(tr('reelsOriginalAudio', { u: p.u })) + '</span></div>' +
       '</div>' +
     '</div>';
@@ -2230,12 +2372,13 @@ function renderRail() {
       '<span class="meta"><span class="nm">' + esc(ME.name || ME.u) + (ME.founder ? '<span class="vbadge" style="width:13px;height:13px">' + IC.verified + '</span>' : '') + '</span>' +
       '<span class="sb">@' + esc(ME.u) + (ME.stats ? ' · ' + fmt(ME.stats.followers) + ' ' + tr('profileFollowers') : '') + '</span></span>' +
       '<button class="btn icon" type="button" data-open="create" aria-label="' + esc(tr('navCreate')) + '">' + IC.plus + '</button></div>';
-  var people = directoryList().filter(function (u) { return u.username !== ME.u && !state.following[u.username]; }).slice(0, 4);
+  var people = directoryList().filter(function (u) { return u.username !== ME.u && !state.following[u.username] && !state.requested[u.username]; }).slice(0, 4);
   rs.innerHTML = people.length
     ? '<div class="rail-title"><span>' + IC.sparkle + tr('railPeople') + '</span></div>' + people.map(function (u) {
         var x = USERS[u.username] || u;
+        var xf = !!state.following[x.username], xr = !xf && !!state.requested[x.username];
         return '<div class="rail-user">' + avHTML(x) + '<span class="meta"><span class="nm">' + esc(x.username) + '</span><span class="sb">' + esc(x.display_name || '') + '</span></span>' +
-          '<button class="followbtn" type="button" data-follow="' + esc(x.username) + '" data-uid="' + esc(x.id || '') + '">' + esc(tr('follow')) + '</button></div>';
+          '<button class="followbtn' + (xf ? ' ing' : (xr ? ' req' : '')) + '" type="button" data-follow="' + esc(x.username) + '" data-uid="' + esc(x.id || '') + '">' + esc(tr(xf ? 'following' : (xr ? 'followRequested' : 'follow'))) + '</button></div>';
       }).join('')
     : '';
   var tags = collectTags().slice(0, 7);
@@ -2265,6 +2408,8 @@ function wireApp() {
   document.addEventListener('click', function (e) {
     var t = e.target;
     if (!(t && t.closest)) return;
+    var trBtn = t.closest('[data-tr]');
+    if (trBtn) { onTrClick(trBtn.getAttribute('data-tr')); return; }
     var langT = t.closest('[data-lang-toggle]'); if (langT) { toggleLang(); return; }
     var open = t.closest('[data-open]');
     if (open) {
@@ -2592,6 +2737,7 @@ function boot() {
   setAuthMode(false);
   syncPassPeek();
   renderProfileHeader();
+  // Translation controls only matter for a signed-in user: enterApp() calls loadTrCfg() after login.
 
   schedIdle(function () {
     fetch('/api/search?q=').then(function (r) { return r.ok ? r.json() : []; }).then(function (us) {

@@ -640,3 +640,21 @@ CREATE TABLE IF NOT EXISTS shared_presence(
   PRIMARY KEY(instance_id, socket_id));
 CREATE INDEX IF NOT EXISTS idx_shared_presence_user ON shared_presence(user_id, last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shared_presence_seen ON shared_presence(last_seen_at);
+
+-- ============================================================================
+-- On-demand translation cache (POST /api/translate)
+-- ============================================================================
+-- One row per (source language, target language, normalised text hash). Originals stay in their own
+-- tables untouched; a row here only remembers a translation so the same text is not sent to the
+-- configured provider twice. Unused rows are removed by retention after TRANSLATE_CACHE_DAYS (30).
+CREATE TABLE IF NOT EXISTS translation_cache(
+  id BIGSERIAL PRIMARY KEY,
+  cache_key TEXT NOT NULL UNIQUE,
+  source_lang TEXT NOT NULL,
+  target_lang TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  translated_text TEXT NOT NULL,
+  hits INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_translation_cache_used ON translation_cache(last_used_at);

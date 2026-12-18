@@ -912,3 +912,24 @@ select.input{width:100%;min-height:46px;padding:0 12px;border-radius:12px;backgr
 .cap-count{font-size:12px;font-weight:700;color:var(--mut);font-variant-numeric:tabular-nums;letter-spacing:.02em}
 .cap-count.over{color:var(--danger)}
 .post-text{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* ---------- on-demand translation (ar <-> en) ---------- */
+/* The original text always stays visible; the translated block is added underneath in the reader's
+   interface language and uses dir="auto" so Arabic and English (and mixed lines) each read correctly. */
+.tr-wrap{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:6px;min-width:0;max-width:100%}
+.tr-wrap:empty{display:none}
+.tr-wrap.tr-post{padding:0 16px}
+.tr-btn{display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:3px 11px 3px 9px;border-radius:99px;border:1px solid var(--line);background:var(--surface-2);color:var(--mut);font:inherit;font-size:12px;font-weight:700;line-height:1.2;cursor:pointer;transition:color .2s,border-color .2s,background .2s}
+[dir="rtl"] .tr-btn{padding:3px 9px 3px 11px}
+.tr-btn svg{width:14px;height:14px;flex:none}
+.tr-btn:hover{color:#E7C27D;border-color:rgba(231,194,125,.45)}
+.tr-btn:disabled{opacity:.65;cursor:default}
+.tr-btn:focus-visible{outline:2px solid #E7C27D;outline-offset:2px}
+.tr-box{width:100%;min-width:0;box-sizing:border-box;border-inline-start:3px solid rgba(231,194,125,.6);background:rgba(231,194,125,.08);border-radius:10px;padding:8px 11px;display:flex;flex-direction:column;gap:4px}
+.tr-label{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:800;color:#E7C27D;letter-spacing:.02em}
+.tr-label svg{width:13px;height:13px;flex:none}
+.tr-text{font-size:13.5px;line-height:1.7;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;color:#EFEAF7;text-align:start}
+.tr-note{font-size:12.5px;color:var(--mut)}
+.reel .tr-btn{color:#fff;background:rgba(0,0,0,.35);border-color:rgba(255,255,255,.28)}
+.reel .tr-box{background:rgba(0,0,0,.45);border-inline-start-color:rgba(231,194,125,.85)}
+.reel .tr-wrap{margin-bottom:8px}

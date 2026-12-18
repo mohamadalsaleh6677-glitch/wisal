@@ -559,3 +559,21 @@ Object.assign(window.SOCIA_I18N.en, {
   cfTitle: "Close friends", cfDesc: "People who can see “Close friends” stories. Add or remove them here.", cfDescShort: "Who sees close-friends stories", cfSearchLabel: "Add a close friend", cfSearchPh: "Search by username", cfEmpty: "You haven't added anyone yet.", cfAdded: "Added to close friends", cfRemoved: "Removed from close friends", cfFail: "Couldn't update the close-friends list.", cfNoResults: "No results.",
   archiveTitle: "Story archive", archiveDesc: "Your stories from the last 24 hours. Reshare any story with a new audience.", archiveEmpty: "No stories in the archive.", archiveOpenIn: "Views: {n}", archiveReshare: "Reshare", archiveReshared: "Story reshared", archiveFail: "Couldn't reshare the story.", archivePublic: "Public", archiveViews: "{n} views"
 });
+
+// On-demand translation (ar <-> en): controls, loading/result labels and honest error states.
+Object.assign(window.SOCIA_I18N.ar, {
+  translate: "ترجمة", translateAria: "ترجمة النص", trLoading: "جارٍ الترجمة…", trShow: "عرض الترجمة", trHide: "إخفاء الترجمة",
+  trResultLabel: "الترجمة", trSameLang: "هذا النص مكتوب بالفعل بلغة الواجهة.",
+  trUnavailable: "الترجمة غير متاحة حاليًا على هذا الخادم.", trError: "تعذّرت الترجمة، حاول مرة أخرى.",
+  trRateLimited: "طلبات ترجمة كثيرة، انتظر قليلًا ثم حاول مجددًا.", trTooLong: "النص أطول من الحد المسموح لترجمته.",
+  trExternalNote: "الترجمة تأتي من خدمة خارجية؛ يُرسل النص المطلوب ترجمته إلى تلك الخدمة.",
+  followAccept: "قبول", followReject: "رفض"
+});
+Object.assign(window.SOCIA_I18N.en, {
+  translate: "Translate", translateAria: "Translate text", trLoading: "Translating…", trShow: "Show translation", trHide: "Hide translation",
+  trResultLabel: "Translation", trSameLang: "This text is already in your interface language.",
+  trUnavailable: "Translation isn't available on this server right now.", trError: "Couldn't translate this text. Please try again.",
+  trRateLimited: "Too many translation requests. Wait a moment and try again.", trTooLong: "This text is longer than the translation limit.",
+  trExternalNote: "Translation comes from an external service: the text you translate is sent to it.",
+  followAccept: "Accept", followReject: "Reject"
+});

@@ -25,6 +25,7 @@ const { createChatV2 } = require('./chat-v2');
 const { createSocialExtras, parseStoryAudience, saveStoryAudience } = require('./social-extras');
 const http = require('http');
 const { createSelfHeal } = require('./selfheal');
+const { createTranslator, cleanupCache } = require('./translate');
 const { createCoordination } = require('./coordination');
 const crypto = require('crypto');
 const modEngine = require('./moderation');
@@ -349,6 +350,8 @@ async function createApp(env = process.env) {
     limit: Number(env.RATE_LIMIT_REGISTER || 10), store: coordination.rateLimitStore('register', registerWinMs),
   });
   const writeLimiter = makeLimiter({ windowMs: writeWinMs, limit: Number(env.RATE_LIMIT_WRITE || 60), store: coordination.rateLimitStore('write', writeWinMs) });
+  // On-demand translation: a separate budget so translating a few comments never eats the write quota.
+  const translateLimiter = makeLimiter({ windowMs: 60 * 1000, limit: Number(env.RATE_LIMIT_TRANSLATE || 30), store: coordination.rateLimitStore('translate', 60 * 1000) });
   app.use('/api', apiLimiter);
 
   // ---- auth helpers ----
@@ -840,6 +843,18 @@ async function createApp(env = process.env) {
   app.get('/api/users/:username/followers', publicLimiter, ah((req, res) => socialList(req, res, 'followers')));
   app.get('/api/users/:username/following', publicLimiter, ah((req, res) => socialList(req, res, 'following')));
 
+  // State the client needs to paint Follow buttons correctly after a reload: every account the viewer
+  // follows (accepted) plus outgoing requests still pending approval on private accounts.
+  app.get('/api/me/following', auth, ah(async (req, res) => {
+    const { rows } = await pool.query(
+      `SELECT u.id, u.username, u.display_name, u.avatar_url, u.is_founder, u.is_private, f.status
+       FROM follows f JOIN users u ON u.id=f.following_id
+       WHERE f.follower_id=$1 AND f.status IN ('accepted','pending') AND u.moderation_status='active'
+         AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1))
+       ORDER BY u.id ASC LIMIT 500`, [req.user.id]);
+    res.json(rows);
+  }));
+
   // ---- media serving (durable storage, supports Range for video seeking) ----
   async function mediaMeta(name) {
     const meta = await storage.stat(name);
@@ -1063,13 +1078,17 @@ async function createApp(env = process.env) {
   // Realtime engine (Socket.IO). attach(httpServer) is called by main() and by realtime tests.
   const realtime = createRealtime({ pool, env, jwtSecret: JWT_SECRET, log: console, notify: (u, a, t, pid) => notify(u, a, t, pid), presence: coordination.presence });
   selfheal.setRealtime(realtime);
+  // On-demand translation (ar<->en). Disabled unless a real provider is configured; originals are never touched.
+  const translator = createTranslator({ pool, env, log: console });
 
   app.post('/api/posts/:id/like', auth, writeLimiter, ah(async (req, res) => {
     const post = await postOwner(req.params.id, req.user.id);
     if (!post) return res.status(404).json({ error: 'not_found' });
     const r = await pool.query('INSERT INTO likes(user_id,post_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING post_id', [req.user.id, req.params.id]);
     if (r.rowCount) await notify(post.user_id, req.user.id, 'like', req.params.id);
-    res.json({ liked: true });
+    // The authoritative count lets the client reconcile its optimistic update without a reload.
+    const likes = (await pool.query('SELECT count(*)::int AS n FROM likes WHERE post_id=$1', [req.params.id])).rows[0].n;
+    res.json({ liked: true, likes });
   }));
   app.delete('/api/posts/:id/like', auth, writeLimiter, ah(async (req, res) => {
     const post = await postOwner(req.params.id, req.user.id);
@@ -1078,7 +1097,8 @@ async function createApp(env = process.env) {
       await pool.query("DELETE FROM notifications WHERE user_id=$1 AND actor_id=$2 AND type='like' AND post_id=$3",
         [post.user_id, req.user.id, req.params.id]);
     }
-    res.json({ liked: false });
+    const likes = (await pool.query('SELECT count(*)::int AS n FROM likes WHERE post_id=$1', [req.params.id])).rows[0].n;
+    res.json({ liked: false, likes });
   }));
 
   app.post('/api/posts/:id/save', auth, writeLimiter, ah(async (req, res) => {
@@ -1612,7 +1632,27 @@ async function createApp(env = process.env) {
     for (const r of rows) flags[r.key] = !!(master && r.enabled);
     const plans = (await pool.query('SELECT code, name, tier, features, price_cents, currency, billing_period, is_active FROM plans ORDER BY id')).rows
       .map(p => ({ code: p.code, name: p.name, tier: p.tier, features: p.features, coming_soon: !(master && p.is_active) }));
-    res.json({ economy: master, flags, plans, currency: null });
+    res.json({ economy: master, flags, plans, currency: null, translation: translator.info() });
+  }));
+
+  // ---- on-demand translation (Arabic <-> English) ----
+  // Real provider only: nothing is translated automatically, the original rows are never modified, and
+  // repeated requests for the same text are served from translation_cache without calling the provider.
+  app.post('/api/translate', auth, translateLimiter, ah(async (req, res) => {
+    if (!translator.enabled) return res.status(503).json({ error: 'translation_unavailable' });
+    const body = req.body || {};
+    const target = String(body.target || '').trim().toLowerCase();
+    if (target !== 'ar' && target !== 'en') return res.status(400).json({ error: 'invalid_target' });
+    if (typeof body.text !== 'string' || !body.text.trim()) return res.status(400).json({ error: 'invalid_text' });
+    if (body.text.length > translator.maxChars) return res.status(413).json({ error: 'text_too_long', max: translator.maxChars });
+    try {
+      const out = await translator.translate({ text: body.text, target });
+      res.json(out);
+    } catch (e) {
+      // Never log the text itself or provider credentials — only the provider name and error code.
+      logEvent('warn', 'translate_failed', { provider: translator.provider, err: safeError(e) });
+      res.status(502).json({ error: 'translation_failed' });
+    }
   }));
   app.get('/api/public-settings', publicLimiter, ah(async (req, res) => {
     const st = await loadSettings(pool);
@@ -1730,6 +1770,9 @@ ${image ? `<img src="${esc(image)}" alt="" style="display:block;width:100%;borde
     for (const [name, sql] of steps) {
       try { done[name] = (await pool.query(sql)).rowCount; } catch (e) { logEvent('warn', 'retention_step_failed', { table: name, err: safeError(e) }); }
     }
+    // Translation cache rows are kept while they are still reused (TRANSLATE_CACHE_DAYS, default 30).
+    try { done.translation_cache = await cleanupCache(pool, translator.cacheDays); }
+    catch (e) { logEvent('warn', 'retention_step_failed', { table: 'translation_cache', err: safeError(e) }); }
     return done;
   };
 

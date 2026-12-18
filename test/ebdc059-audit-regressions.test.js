@@ -104,3 +104,39 @@ test('R2: PATCH /api/me { avatar_url: null } removes the avatar instead of keepi
   assert.equal(keep.status, 200);
   assert.equal(keep.data.avatar_url, av, 'omitting avatar_url must not clear it');
 });
+
+// R3: public/admin/admin-i18n.js had the English "System Health" block pasted inside the `ar`
+//     object (the `}, en: {` separator was missing). Result: the Arabic admin panel showed English
+//     labels for the whole System Health section (and "System Health" in the nav), while the English
+//     admin panel showed raw keys (sysServices, sysResources, ...) instead of text.
+test('R3: admin i18n keeps ar/en system-health strings in the right locale', () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin', 'admin-i18n.js'), 'utf8');
+  const ctx = { window: {} };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  const D = ctx.window.SOCIA_ADMIN_I18N;
+  assert.ok(D && D.ar && D.en, 'SOCIA_ADMIN_I18N must define ar and en');
+  const keys = o => Object.keys(o).filter(k => k !== '_end');
+  const arKeys = keys(D.ar), enKeys = keys(D.en);
+  const arOnly = arKeys.filter(k => !(k in D.en));
+  const enOnly = enKeys.filter(k => !(k in D.ar));
+  assert.deepEqual(arOnly, [], 'Arabic admin keys missing from en: ' + arOnly.join(','));
+  assert.deepEqual(enOnly, [], 'English admin keys missing from ar: ' + enOnly.join(','));
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin', 'index.html'), 'utf8');
+  const used = [...new Set([...html.matchAll(/data-i18n(?:-ph|-aria|-title)?="([A-Za-z0-9_]+)"/g)].map(m => m[1]))];
+  assert.ok(used.length > 50, 'expected admin markup to contain data-i18n keys');
+  for (const k of used) {
+    assert.ok(D.ar[k], 'admin ar missing key used in HTML: ' + k);
+    assert.ok(D.en[k], 'admin en missing key used in HTML: ' + k);
+  }
+
+  const arabic = /[\u0600-\u06FF]/;
+  assert.match(D.ar.navSystem, arabic, 'ar navSystem must be Arabic');
+  assert.equal(D.en.navSystem, 'System Health');
+  for (const k of ['sysServices', 'sysResources', 'sysReleases', 'sysAlerts', 'sysIncidents', 'sysRepairs', 'sysActions', 'sysErrors']) {
+    assert.match(String(D.ar[k]), arabic, 'ar ' + k + ' must be Arabic');
+    assert.ok(!arabic.test(String(D.en[k])), 'en ' + k + ' must not be Arabic');
+  }
+});

@@ -43,7 +43,7 @@ window.SOCIA_ADMIN_I18N = {
     statModPending: 'قيد المراجعة البشرية', statModAppeals: 'اعتراضات مفتوحة',
     sanction_warning: 'تنبيه', sanction_content_removal: 'إزالة محتوى', sanction_feature_restriction: 'تقييد ميزات', sanction_suspension: 'تعليق مؤقت', sanction_ban: 'حظر',
     sanction_active: 'نشط', sanction_expired: 'منتهٍ', sanction_lifted: 'مرفوع', sanction_auto: 'آلي', sanction_human: 'بشري',
-        navSystem: 'System Health',
+    navSystem: 'صحة النظام',
     sysServices: 'حالة الخدمات', sysServicesSub: 'حالة حقيقية من محرك المراقبة', sysResources: 'موارد الخادم وقاعدة البيانات', sysResourcesSub: 'آخر قياس فعلي',
     sysReleases: 'الإصدار والنسخ الاحتياطي', sysReleasesSub: 'الإصدار الحالي والسابق وآخر نسخة احتياطية', sysAlerts: 'التنبيهات والموافقات', sysAlertsSub: 'حالة قناة التنبيهات وآخر التنبيهات',
     sysIncidents: 'الحوادث المكتشفة', sysIncidentsSub: 'أحدث المشكلات وحالة معالجتها', sysRepairs: 'سجل الإصلاحات التلقائية واليدوية', sysRepairsSub: 'سجل زمني لكل إجراء ونتيجته',
@@ -56,6 +56,8 @@ window.SOCIA_ADMIN_I18N = {
     sysAttempts: 'محاولات', sysActDB: 'فحص/تجديد اتصال DB', sysActRT: 'استعادة المحادثات الفورية', sysActNotif: 'إرسال الإشعارات المعلّقة', sysActShed: 'تفعيل تخفيف الحمل', sysActRollback: 'التراجع للإصدار السابق', sysNoPerm: 'إجراءات الاستجابة تتطلب صلاحية settings.manage',
     sysCircuitOpen: 'القاطع مفتوح', sysCircuitClosed: 'طبيعي', sysFails: 'إخفاقات متتالية', sysResetCircuit: 'إعادة تعيين', sysApproval: 'موافقة', sysApprove: 'موافقة', sysReject: 'رفض',
     sysConfirmTitle: 'تأكيد إجراء', sysConfirmText: 'سيُنفَّذ الإجراء التالي ويُسجَّل في سجل التدقيق:', sysRun: 'تنفيذ', sysActionOk: 'نجح الإجراء', sysActionFail: 'فشل الإجراء',
+  },
+  en: {
     navSystem: 'System Health',
     sysServices: 'Service status', sysServicesSub: 'Live state from the monitoring engine', sysResources: 'Server & database resources', sysResourcesSub: 'Latest real sample',
     sysReleases: 'Release & backups', sysReleasesSub: 'Current/previous release and latest backup', sysAlerts: 'Alerts & approvals', sysAlertsSub: 'Alert channel status and recent alerts',
@@ -69,9 +71,6 @@ window.SOCIA_ADMIN_I18N = {
     sysAttempts: 'attempts', sysActDB: 'Check / refresh DB connection', sysActRT: 'Recover realtime chat', sysActNotif: 'Deliver pending notifications', sysActShed: 'Enable load shedding', sysActRollback: 'Roll back to previous release', sysNoPerm: 'Response actions require settings.manage',
     sysCircuitOpen: 'Circuit open', sysCircuitClosed: 'Normal', sysFails: 'consecutive failures', sysResetCircuit: 'Reset', sysApproval: 'Approval', sysApprove: 'Approve', sysReject: 'Reject',
     sysConfirmTitle: 'Confirm action', sysConfirmText: 'This action will run and be recorded in the audit log:', sysRun: 'Run', sysActionOk: 'Action succeeded', sysActionFail: 'Action failed',
-_end: true
-  },
-  en: {
     loginTitle: 'Owner Control Panel', loginSub: 'Secure sign-in for the owner and authorized staff only', username: 'Username', password: 'Password',
     signIn: 'Sign in', twofaPrompt: 'Enter the 6-digit code from your authenticator app, or a backup code.', twofaCode: 'Two-factor code',
     verify: 'Verify', back: 'Back', backToSite: 'Back to SOCIA', logout: 'Sign out',
