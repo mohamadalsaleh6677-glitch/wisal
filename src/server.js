@@ -660,7 +660,7 @@ async function createApp(env = process.env) {
 
   app.patch('/api/me', auth, ah(async (req, res) => {
     const b = req.body || {};
-    let display_name = null, bio = null, avatar_url = null;
+    let display_name = null, bio = null, avatar_url = null, avatarUrlSet = false;
     if (b.display_name !== undefined) {
       display_name = str(b.display_name).trim().slice(0, 60);
       if (!display_name) return res.status(400).json({ error: 'invalid display_name' });
@@ -669,6 +669,7 @@ async function createApp(env = process.env) {
       bio = str(b.bio).slice(0, 300);
     }
     if (b.avatar_url !== undefined) {
+      avatarUrlSet = true;
       if (b.avatar_url === null) avatar_url = null;
       else if (typeof b.avatar_url === 'string' && AVATAR_RE.test(b.avatar_url)) avatar_url = b.avatar_url;
       else return res.status(400).json({ error: 'invalid avatar_url' });
@@ -682,8 +683,9 @@ async function createApp(env = process.env) {
       }
     }
     const { rows } = await pool.query(
-      `UPDATE users SET display_name=COALESCE($2,display_name), bio=COALESCE($3,bio), avatar_url=COALESCE($4,avatar_url)
-       WHERE id=$1 RETURNING *`, [req.user.id, display_name, bio, avatar_url]);
+      `UPDATE users SET display_name=COALESCE($2,display_name), bio=COALESCE($3,bio),
+              avatar_url=CASE WHEN $5 THEN $4::text ELSE avatar_url END
+       WHERE id=$1 RETURNING *`, [req.user.id, display_name, bio, avatar_url, avatarUrlSet]);
     if (!rows[0]) return res.status(401).json({ error: 'unauthorized' });
     res.json(pub(rows[0]));
   }));
@@ -1288,7 +1290,10 @@ async function createApp(env = process.env) {
       `SELECT n.id,n.type,n.post_id,n.actor_id,n.is_read,n.created_at,
               u.username AS actor_username, u.display_name AS actor_name, u.avatar_url
        FROM notifications n LEFT JOIN users u ON u.id=n.actor_id
-       WHERE n.user_id=$1 AND (n.post_id IS NULL OR EXISTS(SELECT 1 FROM posts p WHERE p.id=n.post_id AND p.moderation_status='approved'))
+       WHERE n.user_id=$1 AND (n.post_id IS NULL
+         -- group_message rows store the chat group id in post_id (there is no post row for them).
+         OR (n.type='group_message' AND EXISTS(SELECT 1 FROM chat_groups g WHERE g.id=n.post_id))
+         OR EXISTS(SELECT 1 FROM posts p WHERE p.id=n.post_id AND p.moderation_status='approved'))
          AND (n.actor_id IS NULL OR NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=n.actor_id) OR (b.blocker_id=n.actor_id AND b.blocked_id=$1)))
        ORDER BY n.created_at DESC LIMIT 50`, [req.user.id]);
     res.json(rows);
