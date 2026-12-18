@@ -151,7 +151,6 @@ async function createApp(env = process.env) {
   // (DB_APP_NAME=socia-a / socia-b). Sanitised to a safe identifier.
   const dbAppName = String(env.DB_APP_NAME || '').trim().replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 60);
   const pgOptions = [];
-  if (stmtTimeoutMs > 0) pgOptions.push('-c statement_timeout=' + stmtTimeoutMs);
   if (dbAppName) pgOptions.push('-c application_name=' + dbAppName);
   const pool = new Pool({
     connectionString: env.DATABASE_URL,
@@ -160,6 +159,17 @@ async function createApp(env = process.env) {
     idleTimeoutMillis: envNum(env.DB_IDLE_TIMEOUT_MS, 30000, 1000, 600000),
     connectionTimeoutMillis: envNum(env.DB_CONNECT_TIMEOUT_MS, 5000, 500, 60000),
     ...(pgOptions.length ? { options: pgOptions.join(' ') } : {}),
+    // Neon pooled endpoints (PgBouncer) reject statement_timeout as a
+    // startup parameter, so never pass it through Pool options. Apply
+    // it with SET in onConnect instead, which pg-pool awaits before
+    // handing the new client to any query. A failed SET only logs:
+    // it must not stop the app booting on a pooled endpoint.
+    ...(stmtTimeoutMs > 0 ? {
+      onConnect: async client => {
+        try { await client.query('SET statement_timeout = ' + stmtTimeoutMs); }
+        catch (e) { logEvent('warn', 'db_statement_timeout_set_failed', { err: safeError(e) }); }
+      },
+    } : {}),
   });
   pool.on('error', e => logEvent('error', 'db_idle_client_error', { err: safeError(e) }));
   // Boot schema DDL is maintenance, not a request query: run it without the per-statement timeout so a
