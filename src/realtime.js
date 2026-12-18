@@ -25,6 +25,21 @@ function loadRedisDeps() {
   }
 }
 
+// ---- alternative multi-instance adapter: official @socket.io/postgres-adapter (MIT) ----
+// Enabled with SOCKET_ADAPTER=postgres (and no REDIS_URL). It uses the existing pg pool and
+// PostgreSQL LISTEN/NOTIFY + the socket_io_attachments table, so no extra service is required.
+function loadPgAdapterDeps() {
+  try {
+    const { createAdapter } = require('@socket.io/postgres-adapter');
+    if (typeof createAdapter !== 'function') throw new Error('unexpected module shape');
+    return { createAdapter };
+  } catch (e) {
+    const err = new Error('SOCKET_ADAPTER=postgres but @socket.io/postgres-adapter is missing. Run "npm ci" to install it, or unset SOCKET_ADAPTER.');
+    err.code = 'pg_adapter_missing';
+    throw err;
+  }
+}
+
 async function setupRedisAdapter(io, env, log = console, deps = loadRedisDeps()) {
   const pub = deps.createClient({ url: String(env.REDIS_URL).trim() });
   const sub = pub.duplicate();
@@ -59,9 +74,10 @@ function iceConfigFor(env) {
   return { iceServers, turn_configured: !!env.TURN_URL };
 }
 
-function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) {
+function createRealtime({ pool, env, jwtSecret, log = console, notify = null, presence = null }) {
   let io = null;
   let redisInstalled = false;
+  let pgAdapterInstalled = false;
   let redisHandle = null;
   const userSockets = new Map();   // userId -> Set(socketId)
   const socketUsers = new Map();   // socketId -> { id, username }
@@ -70,8 +86,42 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
   const ringMs = Number(env.CALL_RING_MS || 35000);
 
   const isOnline = userId => { const s = userSockets.get(Number(userId)); return !!(s && s.size); };
+  // Cross-instance presence: when a shared presence store is configured, ask PostgreSQL whether
+  // the user has a live socket on ANY instance (TTL-refreshed). Falls back to the local map.
+  let presenceWarned = false;
+  const isOnlineShared = async userId => {
+    if (presence) {
+      try { return await presence.isOnline(userId); }
+      catch (e) {
+        if (!presenceWarned) { presenceWarned = true; log.warn && log.warn('[rt] shared presence lookup failed, using local:', e.message); }
+      }
+    }
+    return isOnline(userId);
+  };
+  // Batch variant of isOnlineShared for fan-out paths (one DB round-trip instead of one per recipient).
+  // Falls back to the local socket map when shared presence is unavailable.
+  const onlineSharedAmong = async userIds => {
+    const ids = Array.from(new Set((userIds || []).map(Number).filter(Number.isFinite)));
+    if (presence) {
+      try { return await presence.onlineAmong(ids); }
+      catch (e) { if (!presenceWarned) { presenceWarned = true; log.warn && log.warn('[rt] shared presence lookup failed, using local:', e.message); } }
+    }
+    const out = new Set();
+    for (const id of ids) if (isOnline(id)) out.add(id);
+    return out;
+  };
   const toUser = (userId, event, payload) => { if (io) io.to('u:' + Number(userId)).emit(event, payload); };
-  const toUsers = (ids, event, payload) => { for (const id of new Set((ids || []).map(Number))) toUser(id, event, payload); };
+  // One broadcast to many personal rooms. Socket.IO accepts an array of rooms in a single emit, so
+  // clustered adapters (e.g. the PostgreSQL adapter) publish ONE message per fan-out instead of one
+  // per recipient, and every node still delivers only to the sockets in those rooms. Each socket gets
+  // the event at most once even if several listed rooms match it.
+  const roomNames = ids => Array.from(new Set((ids || []).map(Number).filter(Number.isFinite))).map(id => 'u:' + id);
+  const toUsers = (ids, event, payload) => {
+    if (!io) return;
+    const rooms = roomNames(ids);
+    if (rooms.length === 1) io.to(rooms[0]).emit(event, payload);
+    else if (rooms.length > 1) io.to(rooms).emit(event, payload);
+  };
 
   async function blockedBetween(a, b) {
     if (!a || !b || a === b) return false;
@@ -138,7 +188,7 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
     if (rec.timer.unref) rec.timer.unref();
     activeCalls.set(id, rec);
     toUser(to, 'call:invite', { callId: id, kind, from: rec.caller, started_at: rec.started_at });
-    return { ok: true, callId: id, kind, callee_online: isOnline(to), started_at: rec.started_at };
+    return { ok: true, callId: id, kind, callee_online: await isOnlineShared(to), started_at: rec.started_at };
   }
 
   function otherParty(rec, userId) { return rec.caller_id === userId ? rec.callee_id : rec.caller_id; }
@@ -157,6 +207,10 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
     if (!userSockets.has(me.id)) userSockets.set(me.id, new Set());
     userSockets.get(me.id).add(socket.id);
     socketUsers.set(socket.id, me);
+    if (presence) {
+      try { await presence.connect(me.id, socket.id); }
+      catch (e) { log.warn && log.warn('[rt] shared presence connect failed:', e.message); }
+    }
 
     // A socket that connects is a device that can receive right now: mark pending 1:1 messages delivered.
     try {
@@ -240,6 +294,7 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
       socketUsers.delete(socket.id);
       const set = userSockets.get(me.id);
       if (set) { set.delete(socket.id); if (!set.size) userSockets.delete(me.id); }
+      if (presence) { try { Promise.resolve(presence.disconnect(socket.id)).catch(() => {}); } catch (e) {} }
       if (isOnline(me.id)) return;
       // grace period: a quick reconnect (mobile network switch / page reload) must not drop a live call
       for (const rec of activeCalls.values()) {
@@ -257,12 +312,17 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
   function attach(httpServer) {
     const wantsRedis = !!String(env.REDIS_URL || '').trim();
     const redisDeps = wantsRedis ? loadRedisDeps() : null; // throws fast when REDIS_URL is set but packages are missing
+    // Transports: optional explicit list (e.g. SOCKET_TRANSPORTS=websocket for websocket-first
+    // clients behind a round-robin proxy without sticky sessions). Default unchanged.
+    const confTransports = String(env.SOCKET_TRANSPORTS || '').split(',').map(t => t.trim().toLowerCase())
+      .filter(t => t === 'websocket' || t === 'polling');
     io = new Server(httpServer, {
       path: '/socket.io',
       serveClient: true,
       pingInterval: 20000,
       pingTimeout: 15000,
       maxHttpBufferSize: 1e6,
+      ...(confTransports.length ? { transports: Array.from(new Set(confTransports)) } : {}),
       cors: { origin: (origin, cb) => cb(null, !origin || allowedOrigins.includes(origin)), methods: ['GET', 'POST'] },
     });
     if (wantsRedis) {
@@ -272,7 +332,23 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
       }).catch(e => {
         if (log && log.error) log.error('[redis] adapter failed to start — realtime is NOT shared across instances:', e && e.message ? e.message : e);
       });
+    } else if (String(env.SOCKET_ADAPTER || '').trim().toLowerCase() === 'postgres') {
+      try {
+        const pgDeps = loadPgAdapterDeps();
+        const prefix = String(env.SHARED_STATE_PREFIX || 'socia').trim() || 'socia';
+        const tableName = String(env.SOCKET_IO_TABLE || 'socket_io_attachments').replace(/[^A-Za-z0-9_]/g, '') || 'socket_io_attachments';
+        io.adapter(pgDeps.createAdapter(pool, {
+          channelPrefix: prefix + ':socket.io',
+          tableName,
+          errorHandler: e => { if (log && log.warn) log.warn('[socket-adapter] postgres error', e && e.message ? e.message : String(e)); },
+        }));
+        pgAdapterInstalled = true;
+        if (log && log.log) log.log('[socket-adapter] PostgreSQL Socket.IO adapter enabled (channel prefix: ' + prefix + ':socket.io)');
+      } catch (e) {
+        if (log && log.error) log.error('[socket-adapter] PostgreSQL adapter failed to start — realtime is NOT shared across instances:', e && e.message ? e.message : e);
+      }
     }
+    if (presence) presence.start();
     // Cross-instance logout/password-change kick: other nodes receive this via the Redis adapter.
     io.on('socia:kick', payload => { if (payload && payload.userId) kickLocal(payload.userId, payload.sidHash || null); });
     io.use(async (socket, next) => {
@@ -318,7 +394,7 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
   // With the Redis adapter installed, the kick is also broadcast to the other instances.
   function kickSession(userId, sidHash = null) {
     const n = kickLocal(userId, sidHash);
-    if (io && redisInstalled) {
+    if (io && (redisInstalled || pgAdapterInstalled)) {
       try { io.serverSideEmit('socia:kick', { userId: Number(userId), sidHash: sidHash || null }); } catch (e) {}
     }
     return n;
@@ -329,11 +405,13 @@ function createRealtime({ pool, env, jwtSecret, log = console, notify = null }) 
     activeCalls.clear();
     if (io) { try { io.close(); } catch (e) {} io = null; }
     redisInstalled = false;
+    pgAdapterInstalled = false;
+    if (presence) { try { Promise.resolve(presence.stop()).catch(() => {}); } catch (e) {} }
     const h = redisHandle; redisHandle = null;
     if (h) { h.close().catch(() => {}); }
   }
 
-  return { attach, close, toUser, toUsers, isOnline, kickSession, iceConfig: () => iceConfigFor(env), activeCalls };
+  return { attach, close, toUser, toUsers, isOnline, isOnlineShared, onlineSharedAmong, kickSession, iceConfig: () => iceConfigFor(env), activeCalls, get io() { return io; } };
 }
 
-module.exports = { createRealtime, iceConfigFor, loadRedisDeps, setupRedisAdapter };
+module.exports = { createRealtime, iceConfigFor, loadRedisDeps, setupRedisAdapter, loadPgAdapterDeps };

@@ -141,17 +141,44 @@ async function createApp(env = process.env) {
   // total (N x DB_POOL_MAX) must stay under the database plan's connection limit. DB_POOL_MIN keeps a few
   // warm connections so the first requests after idle do not pay the connect cost.
   const envNum = (v, dflt, min, max) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.min(Math.max(Math.floor(n), min), max) : dflt; };
-  const stmtTimeoutMs = envNum(env.DB_STATEMENT_TIMEOUT_MS, 0, 0, 600000);
+  // Wave4: a stuck query must not hold a pool client forever — safe default 15s, still overridable
+  // (0 disables, as before). The local bench cluster sets 5000 explicitly. An empty/whitespace value
+  // ("DB_STATEMENT_TIMEOUT_MS=" with nothing after it) is treated as unset, not as 0 (disabled).
+  const stmtRaw = env.DB_STATEMENT_TIMEOUT_MS;
+  const stmtTimeoutMs = (stmtRaw === undefined || stmtRaw === null || String(stmtRaw).trim() === '')
+    ? 15000 : envNum(stmtRaw, 15000, 0, 600000);
+  // Wave1: optional application_name so pg_stat_activity can attribute connections to an instance
+  // (DB_APP_NAME=socia-a / socia-b). Sanitised to a safe identifier.
+  const dbAppName = String(env.DB_APP_NAME || '').trim().replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 60);
+  const pgOptions = [];
+  if (stmtTimeoutMs > 0) pgOptions.push('-c statement_timeout=' + stmtTimeoutMs);
+  if (dbAppName) pgOptions.push('-c application_name=' + dbAppName);
   const pool = new Pool({
     connectionString: env.DATABASE_URL,
     max: envNum(env.DB_POOL_MAX, 10, 1, 200),
     min: envNum(env.DB_POOL_MIN, 0, 0, 50),
     idleTimeoutMillis: envNum(env.DB_IDLE_TIMEOUT_MS, 30000, 1000, 600000),
     connectionTimeoutMillis: envNum(env.DB_CONNECT_TIMEOUT_MS, 5000, 500, 60000),
-    ...(stmtTimeoutMs > 0 ? { options: '-c statement_timeout=' + stmtTimeoutMs } : {}),
+    ...(pgOptions.length ? { options: pgOptions.join(' ') } : {}),
   });
   pool.on('error', e => logEvent('error', 'db_idle_client_error', { err: safeError(e) }));
-  await pool.query(SCHEMA_SQL);
+  // Boot schema DDL is maintenance, not a request query: run it without the per-statement timeout so a
+  // slow CREATE INDEX on a large existing database cannot fail startup, then restore the timeout on
+  // the same client before returning it to the pool.
+  if (stmtTimeoutMs > 0) {
+    const c = await pool.connect();
+    let resetErr = null;
+    try {
+      await c.query('SET statement_timeout = 0');
+      await c.query(SCHEMA_SQL);
+    } catch (e) { resetErr = e; throw e; }
+    finally {
+      if (!resetErr) { try { await c.query('SET statement_timeout = ' + stmtTimeoutMs); } catch (e) { resetErr = e; } }
+      c.release(resetErr || undefined); // a client that could not restore the timeout is discarded, not pooled
+    }
+  } else {
+    await pool.query(SCHEMA_SQL);
+  }
   // S2: optional shared coordination (rate-limit store + leader locks) over the existing pg pool.
   // Defaults to SHARED_STATE_DRIVER=memory (nothing shared); a failing adapter falls back locally.
   const coordination = createCoordination({ pool, env, log: console });
@@ -177,7 +204,7 @@ async function createApp(env = process.env) {
   // Self-healing & autonomous monitoring engine (metrics, incidents, guarded repairs, alerts).
   const selfheal = createSelfHeal({
     pool, env, log: console, version: APP_VERSION,
-    leader: coordination.leader('selfheal', { ttlMs: Math.max(3 * Number(env.SELFHEAL_INTERVAL_MS || 15000), 30000) }),
+    leader: coordination.leader('selfheal', { ttlMs: env.SELFHEAL_LEADER_TTL_MS ? Math.max(1000, Number(env.SELFHEAL_LEADER_TTL_MS) || 30000) : Math.max(3 * Number(env.SELFHEAL_INTERVAL_MS || 15000), 30000) }),
   });
 
   const app = express();
@@ -510,7 +537,13 @@ async function createApp(env = process.env) {
     try {
       await pool.query('select 1');
       res.set('Cache-Control', 'no-store');
-      res.json({ ok: true, service: 'socia-backend', version: APP_VERSION, uptime_s: Math.round((Date.now() - startedAt) / 1000) });
+      // Wave4: cheap local metrics for diagnosis (no new dependency, no timer): pool saturation and
+      // resident memory. Event-loop lag / GC still need a dedicated probe (see the capacity report).
+      res.json({
+        ok: true, service: 'socia-backend', version: APP_VERSION, uptime_s: Math.round((Date.now() - startedAt) / 1000),
+        db_pool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
+        rss_mb: Math.round(process.memoryUsage().rss / 1048576),
+      });
     } catch { res.status(500).json({ ok: false }); }
   }));
 
@@ -1010,13 +1043,13 @@ async function createApp(env = process.env) {
     const key = { like: 'notifications_likes', comment: 'notifications_comments', follow: 'notifications_follows', follow_request: 'notifications_follows', follow_accept: 'notifications_follows', message: 'notifications_messages' }[type];
     if (key && st[key] === false) return;
     // A recipient with a live socket already gets the message instantly; no need to pile up DB notifications.
-    if (type === 'message' && realtime && realtime.isOnline(userId)) return;
+    if (type === 'message' && realtime && (await realtime.isOnlineShared(userId))) return;
     const ins = await pool.query('INSERT INTO notifications(user_id,actor_id,type,post_id) VALUES($1,$2,$3,$4) RETURNING id, type, created_at', [userId, actorId, type, postId]);
     if (realtime) realtime.toUser(userId, 'notify', { id: ins.rows[0].id, type });
     return ins;
   };
   // Realtime engine (Socket.IO). attach(httpServer) is called by main() and by realtime tests.
-  const realtime = createRealtime({ pool, env, jwtSecret: JWT_SECRET, log: console, notify: (u, a, t, pid) => notify(u, a, t, pid) });
+  const realtime = createRealtime({ pool, env, jwtSecret: JWT_SECRET, log: console, notify: (u, a, t, pid) => notify(u, a, t, pid), presence: coordination.presence });
   selfheal.setRealtime(realtime);
 
   app.post('/api/posts/:id/like', auth, writeLimiter, ah(async (req, res) => {
@@ -1342,15 +1375,20 @@ async function createApp(env = process.env) {
       const other = int(req.query.with, -1);
       if (other <= 0) return res.status(400).json({ error: 'invalid with' });
       // Single round-trip: block check and thread fetch together; nothing is returned when blocked.
+      // Optional page size (1..200, default 200) to bound the response payload. With a limit the
+      // newest N messages are returned in ascending order; without one the page is the newest 200
+      // (wave4 fix: before wave4 the ascending LIMIT 200 returned the OLDEST 200, so threads longer
+      // than 200 could never show their newest messages to a client that sends no limit).
+      const limit = Math.min(Math.max(int(req.query.limit, 200), 1), 200);
       const { rows } = await pool.query(
         `SELECT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=$1)) AS blocked,
-                COALESCE((SELECT json_agg(x) FROM (
+                COALESCE((SELECT json_agg(x ORDER BY x.created_at ASC) FROM (
                   SELECT m.id,m.from_id,m.to_id,m.group_id,m.body,m.kind,m.media_path,m.media_mime,m.media_name,m.media_size,
                          m.duration_seconds,m.reply_to,m.delivered_at,m.read_at,m.deleted_at,m.created_at,
                          u.username,u.display_name,u.avatar_url
                   FROM messages m JOIN users u ON u.id=m.from_id
                   WHERE m.group_id IS NULL AND ((m.from_id=$1 AND m.to_id=$2) OR (m.from_id=$2 AND m.to_id=$1))
-                  ORDER BY m.created_at ASC LIMIT 200) x), '[]'::json) AS items`, [req.user.id, other]);
+                  ORDER BY m.created_at DESC LIMIT $3) x), '[]'::json) AS items`, [req.user.id, other, limit]);
       if (rows[0].blocked) return res.status(403).json({ error: 'blocked' });
       return res.json(rows[0].items.map(maskMsg));
     }
@@ -1406,7 +1444,8 @@ async function createApp(env = process.env) {
         media && media.media_name, media && media.media_size, media && media.duration_seconds, replyTo]);
     const row = rows[0];
     // Instant delivery: if the recipient has a live socket the message is delivered the moment it is stored.
-    if (realtime.isOnline(toId)) {
+    // Shared presence: the recipient counts as online even when its socket is on another instance.
+    if (await realtime.isOnlineShared(toId)) {
       const d = await pool.query('UPDATE messages SET delivered_at=now() WHERE id=$1 RETURNING delivered_at', [id]);
       row.delivered_at = d.rows[0].delivered_at;
     }

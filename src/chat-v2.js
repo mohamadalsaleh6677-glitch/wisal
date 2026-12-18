@@ -249,11 +249,16 @@ function createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, save
     if (!(await roleOf(req.params.id, req.user.id))) return res.status(404).json({ error: 'not_found' });
     const before = req.query.before ? new Date(String(req.query.before)) : null;
     const validBefore = before && !isNaN(before.getTime()) ? before.toISOString() : null;
+    // Optional page size (1..100, default 100 = previous behaviour). Group message reads are 8 of 96
+    // weighted operations in the load mix (groups_read); a 100-message page returned in full is the
+    // largest read payload, and its size is now bounded per request. Existing callers that send no
+    // `limit` get exactly the old result.
+    const limit = Math.min(Math.max(int(req.query.limit, 100), 1), 100);
     const { rows } = await pool.query(
       `SELECT ${MSG_COLS}, u.username, u.display_name, u.avatar_url
        FROM messages m JOIN users u ON u.id=m.from_id
        WHERE m.group_id=$1 AND ($2::timestamptz IS NULL OR m.created_at < $2)
-       ORDER BY m.created_at DESC LIMIT 100`, [req.params.id, validBefore]);
+       ORDER BY m.created_at DESC LIMIT $3`, [req.params.id, validBefore, limit]);
     res.json(rows.reverse().map(r => maskRow(r, signMedia)));
   }));
 
@@ -278,10 +283,24 @@ function createChatV2({ pool, env, auth, featureGate, writeLimiter, upload, save
     const msg = { ...maskRow(rows[0], signMedia), username: me.username, display_name: me.display_name, avatar_url: me.avatar_url };
     const ids = await memberIds(gid);
     await pool.query('UPDATE chat_group_members SET last_read_at=now() WHERE group_id=$1 AND user_id=$2', [gid, req.user.id]);
-    for (const uid of ids) {
-      realtime.toUser(uid, 'group:message', { group_id: gid, group_name: g.name, message: msg });
-      if (uid !== req.user.id && !realtime.isOnline(uid)) {
-        try { await pool.query("INSERT INTO notifications(user_id,actor_id,type,post_id) VALUES($1,$2,'group_message',$3)", [uid, req.user.id, gid]); } catch (e) {}
+    // One shared-presence query for the whole recipient list (the old per-member await added one DB
+    // round-trip per group member to every group message, which dominated group_send latency at scale).
+    const onlineIds = await realtime.onlineSharedAmong(ids);
+    // Fan-out: one multi-room broadcast (one adapter publish) instead of one emit per member.
+    realtime.toUsers(ids, 'group:message', { group_id: gid, group_name: g.name, message: msg });
+    // Offline members get their inbox notification in ONE statement/transaction (same rows, same
+    // recipients, same is_read default) instead of one INSERT per offline member. The old per-member
+    // try/catch is kept in spirit: a notification failure never fails the already-stored message;
+    // the batch is atomic for this message and is NOT retried here (a retry after an ambiguous commit
+    // could duplicate rows).
+    const offlineIds = Array.from(new Set(ids.map(Number))).filter(uid => uid !== Number(req.user.id) && !onlineIds.has(uid));
+    if (offlineIds.length) {
+      try {
+        await pool.query(
+          "INSERT INTO notifications(user_id,actor_id,type,post_id) SELECT uid, $1, 'group_message', $2 FROM unnest($3::int[]) AS uid",
+          [req.user.id, gid, offlineIds]);
+      } catch (e) {
+        console.warn('[chat-v2] group notification batch failed', { group_id: gid, recipients: offlineIds.length, err: e && e.message ? e.message : String(e) });
       }
     }
     realtime.toUsers(ids, 'group:updated', { id: gid, by: req.user.id });

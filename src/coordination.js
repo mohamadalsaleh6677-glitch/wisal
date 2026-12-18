@@ -149,9 +149,13 @@ function createLeaderElector({ adapter = null, name, owner, ttlMs = 30000, log =
     async tryAcquire() {
       if (!adapter) { leader = true; return true; }
       try {
+        const wasLeader = leader;
         leader = await adapter.tryAcquireLeader(name, owner, ttlMs);
         lastError = null;
         if (leader) lastAcquiredAt = new Date().toISOString();
+        if (leader !== wasLeader && log && log.log) {
+          try { log.log(`[coordination] leader ${leader ? 'acquired' : 'lost'} name=${name} owner=${owner}`); } catch (_) {}
+        }
         return leader;
       } catch (e) {
         fallbacks++;
@@ -170,6 +174,82 @@ function createLeaderElector({ adapter = null, name, owner, ttlMs = 30000, log =
   };
 }
 
+
+// --- Wave1: shared presence store (PostgreSQL, TTL-based) --------------------------------
+// One row per live socket per instance. A connection writes its row before the socket is
+// announced as ready; a disconnect deletes it; a periodic heartbeat refreshes rows of this
+// instance so rows left behind by a crashed process expire after `ttlMs`. Other instances see
+// the same rows, so "online" is correct across instances without sticky sessions.
+function createPresenceStore({ pool, instanceId, ttlMs = 30000, heartbeatMs = 10000, log = console } = {}) {
+  const instance = String(instanceId || 'unknown').slice(0, 120);
+  const ttl = Math.max(1000, Math.floor(Number(ttlMs) || 30000));
+  const hbMs = Math.max(250, Math.min(Math.floor(Number(heartbeatMs) || 10000), Math.floor(ttl / 2)));
+  let timer = null;
+  let warned = false;
+  const warnOnce = e => {
+    if (warned) return; warned = true;
+    try { log && log.warn && log.warn('[coordination] shared presence unavailable, falling back to local:', e && e.message ? e.message : String(e)); } catch (_) {}
+  };
+  async function heartbeat() {
+    try { await pool.query('UPDATE shared_presence SET last_seen_at=now() WHERE instance_id=$1', [instance]); }
+    catch (e) { warnOnce(e); }
+  }
+  function start() {
+    if (timer) return;
+    heartbeat();
+    timer = setInterval(heartbeat, hbMs);
+    if (timer.unref) timer.unref();
+  }
+  async function stop() {
+    if (timer) { clearInterval(timer); timer = null; }
+    try { await pool.query('DELETE FROM shared_presence WHERE instance_id=$1', [instance]); } catch (e) {}
+  }
+  return {
+    instanceId: instance, ttlMs: ttl, heartbeatMs: hbMs, start, stop, heartbeat,
+    async connect(userId, socketId) {
+      await pool.query(
+        `INSERT INTO shared_presence(instance_id, socket_id, user_id, last_seen_at)
+         VALUES($1,$2,$3,now())
+         ON CONFLICT (instance_id, socket_id) DO UPDATE SET user_id=EXCLUDED.user_id, last_seen_at=now()`,
+        [instance, String(socketId).slice(0, 120), Number(userId)]);
+    },
+    async disconnect(socketId) {
+      await pool.query('DELETE FROM shared_presence WHERE instance_id=$1 AND socket_id=$2', [instance, String(socketId).slice(0, 120)]);
+    },
+    async isOnline(userId) {
+      try {
+        const r = await pool.query(
+          `SELECT 1 FROM shared_presence
+           WHERE user_id=$1 AND last_seen_at > now() - ($2::double precision * interval '1 millisecond') LIMIT 1`,
+          [Number(userId), ttl]);
+        return r.rows.length > 0;
+      } catch (e) { warnOnce(e); throw e; }
+    },
+    // Batch presence check: one round-trip for a whole recipient list (group fan-out). Returns a Set of numeric ids.
+    async onlineAmong(userIds) {
+      const ids = Array.from(new Set((userIds || []).map(Number).filter(Number.isFinite)));
+      if (!ids.length) return new Set();
+      try {
+        const r = await pool.query(
+          `SELECT DISTINCT user_id FROM shared_presence
+           WHERE user_id = ANY($1::int[]) AND last_seen_at > now() - ($2::double precision * interval '1 millisecond')`,
+          [ids, ttl]);
+        return new Set(r.rows.map(x => Number(x.user_id)));
+      } catch (e) { warnOnce(e); throw e; }
+    },
+    async onlineUsers() {
+      const r = await pool.query(
+        `SELECT count(DISTINCT user_id)::int AS n FROM shared_presence
+         WHERE last_seen_at > now() - ($1::double precision * interval '1 millisecond')`, [ttl]);
+      return r.rows[0] ? r.rows[0].n : 0;
+    },
+    async cleanup() {
+      await pool.query(
+        `DELETE FROM shared_presence WHERE last_seen_at < now() - ($1::double precision * interval '1 millisecond')`, [ttl]);
+    },
+  };
+}
+
 function createCoordination({ pool, env = {}, log = console, adapterOverride = null } = {}) {
   const rawDriver = String(env.SHARED_STATE_DRIVER || 'memory').trim().toLowerCase();
   const driver = rawDriver === 'pg' || rawDriver === 'postgres' ? 'pg' : 'memory';
@@ -178,11 +258,20 @@ function createCoordination({ pool, env = {}, log = console, adapterOverride = n
     `${os.hostname()}:${process.pid}:${crypto.randomBytes(3).toString('hex')}`;
   const adapter = adapterOverride || (driver === 'pg' && pool ? createPgAdapter({ pool }) : null);
   const shared = !!adapter;
+  const presence = (shared && pool && !adapterOverride)
+    ? createPresenceStore({
+        pool, instanceId, log,
+        ttlMs: Number(env.PRESENCE_TTL_MS) || 30000,
+        heartbeatMs: Number(env.PRESENCE_HEARTBEAT_MS) || 10000,
+      })
+    : null;
   return {
     driver: shared ? 'pg' : 'memory',
     shared,
     prefix,
     instanceId,
+    // Shared presence (pg driver only). null in memory mode -> realtime uses its local map.
+    presence,
     // Returns undefined in memory mode so express-rate-limit keeps its built-in MemoryStore
     // (identical behaviour to before S2). With a shared adapter it returns a namespaced store.
     rateLimitStore(name, windowMs) {
@@ -197,5 +286,5 @@ function createCoordination({ pool, env = {}, log = console, adapterOverride = n
 }
 
 module.exports = {
-  createCoordination, createPgAdapter, createRateLimitStore, createLeaderElector, createLocalCounter,
+  createCoordination, createPgAdapter, createRateLimitStore, createLeaderElector, createLocalCounter, createPresenceStore,
 };

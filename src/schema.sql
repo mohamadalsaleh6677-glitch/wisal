@@ -619,3 +619,24 @@ CREATE TABLE IF NOT EXISTS post_views(
 
 CREATE INDEX IF NOT EXISTS idx_posts_pinned ON posts(user_id, pinned_at DESC) WHERE pinned_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_collection_items_post ON collection_items(post_id);
+
+-- ============================================================================
+-- Wave1 (multi-instance local): PostgreSQL-backed Socket.IO adapter + shared presence
+-- ============================================================================
+-- Payload storage for messages above PostgreSQL NOTIFY's 8000-byte limit (official
+-- @socket.io/postgres-adapter). Rows older than ~30s are cleaned by the adapter itself.
+CREATE TABLE IF NOT EXISTS socket_io_attachments(
+  id BIGSERIAL PRIMARY KEY,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  payload BYTEA);
+
+-- Shared presence: one row per live socket per instance. Deleted on disconnect, refreshed by a
+-- heartbeat, and ignored after PRESENCE_TTL_MS so rows of a crashed instance expire on their own.
+CREATE TABLE IF NOT EXISTS shared_presence(
+  instance_id TEXT NOT NULL,
+  socket_id TEXT NOT NULL,
+  user_id INT NOT NULL,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY(instance_id, socket_id));
+CREATE INDEX IF NOT EXISTS idx_shared_presence_user ON shared_presence(user_id, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_shared_presence_seen ON shared_presence(last_seen_at);
