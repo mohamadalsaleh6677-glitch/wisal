@@ -21,7 +21,8 @@ const PASSWORD = 'Translate-' + crypto.randomBytes(8).toString('hex');
 const sfx = crypto.randomBytes(4).toString('hex');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'socia-tr-'));
 
-let ctx, server, base, ctxOff, serverOff, baseOff, ctxTiny, serverTiny, baseTiny;
+let ctx, server, base, ctxOff, serverOff, baseOff, ctxTiny, serverTiny, baseTiny, ctxReq, serverReq, baseReq, ctxNoKey, serverNoKey, baseNoKey;
+let apiReq, apiNoKey;
 const upstream = { calls: [], delayFor: null };
 
 function listen(srv) { return new Promise(r => srv.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + srv.address().port))); }
@@ -84,10 +85,19 @@ before(async () => {
   ({ c: ctxTiny, s: serverTiny, b: baseTiny } = await boot({
     TRANSLATE_PROVIDER: 'libretranslate', TRANSLATE_API_URL: upUrl, RATE_LIMIT_TRANSLATE: '2',
   }));
+  // Fail-closed instance: the key is required but not configured, so the provider must stay off.
+  ({ c: ctxReq, s: serverReq, b: baseReq } = await boot({
+    TRANSLATE_PROVIDER: 'libretranslate', TRANSLATE_API_URL: upUrl, TRANSLATE_REQUIRE_API_KEY: 'true',
+  }));
+  // Key optional (default) and not configured: requests go out without an api_key field.
+  ({ c: ctxNoKey, s: serverNoKey, b: baseNoKey } = await boot({
+    TRANSLATE_PROVIDER: 'libretranslate', TRANSLATE_API_URL: upUrl,
+  }));
   api = makeApi(base); apiOff = makeApi(baseOff); apiTiny = makeApi(baseTiny);
+  apiReq = makeApi(baseReq); apiNoKey = makeApi(baseNoKey);
 });
 after(async () => {
-  for (const [c, s] of [[ctx, server], [ctxOff, serverOff], [ctxTiny, serverTiny]]) {
+  for (const [c, s] of [[ctx, server], [ctxOff, serverOff], [ctxTiny, serverTiny], [ctxReq, serverReq], [ctxNoKey, serverNoKey]]) {
     await new Promise(r => s.close(r));
     await c.pool.end();
   }
@@ -319,4 +329,27 @@ test('T13: a cache hit reports the provider stored with the row, and never calls
   assert.equal(out.translated, 'نص من المخزن');
   assert.equal(out.provider, 'libretranslate', 'the cached row keeps its original provider label');
   await ctx.pool.query('DELETE FROM translation_cache WHERE cache_key=$1', [key]);
+});
+
+test('T14: TRANSLATE_REQUIRE_API_KEY=true without a key keeps the feature disabled (fail-closed)', async () => {
+  const f = await apiReq('GET', '/api/features');
+  assert.equal(f.status, 200);
+  assert.equal(f.data.translation.enabled, false);
+  assert.equal(f.data.translation.provider, 'none');
+  const u = await register(apiReq, 'req');
+  const beforeCalls = upstream.calls.length;
+  const r = await apiReq('POST', '/api/translate', { token: u.token, json: { text: 'Require key ' + sfx, target: 'ar' } });
+  assert.equal(r.status, 503);
+  assert.equal(r.data.error, 'translation_unavailable');
+  assert.equal(upstream.calls.length, beforeCalls, 'no keyless request reaches the provider when the key is required');
+});
+
+test('T15: without TRANSLATE_API_KEY the provider request carries no api_key field', async () => {
+  const u = await register(apiNoKey, 'nokey');
+  const text = 'Optional key sentence ' + sfx;
+  const r = await apiNoKey('POST', '/api/translate', { token: u.token, json: { text, target: 'ar' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const call = upstream.calls[upstream.calls.length - 1];
+  assert.equal(call.body.q, text);
+  assert.equal(Object.prototype.hasOwnProperty.call(call.body, 'api_key'), false, 'api_key must be omitted, not blank');
 });

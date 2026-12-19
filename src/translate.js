@@ -12,6 +12,9 @@
 //  • Supported providers:
 //      - libretranslate : self-hosted LibreTranslate (free software) at TRANSLATE_API_URL
 //                         (+ optional TRANSLATE_API_KEY). Content stays on hardware you control.
+//                         TRANSLATE_REQUIRE_API_KEY=true makes that key mandatory: without it the
+//                         provider is reported as unavailable (fail-closed) instead of sending
+//                         keyless requests. It defaults to off so local dev and tests are unchanged.
 //      - mymemory       : MyMemory public API free tier (third-party; content leaves the server).
 //    Nothing in this file talks to a paid API.
 //  • Text is never logged.
@@ -58,7 +61,9 @@ async function callLibreTranslate(env, text, source, target, timeoutMs) {
   const base = String(env.TRANSLATE_API_URL || '').trim().replace(/\/+$/, '');
   if (!base) throw Object.assign(new Error('missing_upstream_url'), { code: 'config' });
   const body = { q: text, source, target, format: 'text' };
-  if (env.TRANSLATE_API_KEY) body.api_key = String(env.TRANSLATE_API_KEY);
+  // Send the key only when it is actually configured; a blank value must not add "api_key": "".
+  const apiKey = String(env.TRANSLATE_API_KEY || '').trim();
+  if (apiKey) body.api_key = apiKey;
   const r = await fetch(base + '/translate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -97,7 +102,10 @@ function createTranslator({ pool, env = {}, log = console } = {}) {
   let provider = 'none';
   let disabledReason = null;
   if (requested === 'libretranslate') {
+    const requireKey = String(env.TRANSLATE_REQUIRE_API_KEY || '').trim().toLowerCase() === 'true';
+    const hasKey = !!String(env.TRANSLATE_API_KEY || '').trim();
     if (!String(env.TRANSLATE_API_URL || '').trim()) disabledReason = 'missing_upstream_url';
+    else if (requireKey && !hasKey) disabledReason = 'missing_api_key';
     else provider = 'libretranslate';
   } else if (requested === 'mymemory') {
     provider = 'mymemory';

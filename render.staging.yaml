@@ -10,6 +10,8 @@
 # • كل الموارد هنا على الخطة المجانية free — لا توجد أي موارد مدفوعة.
 # • ECONOMY_ENABLED=false يُبقي جميع الميزات المالية (المحفظة، الهدايا،
 #   الترويج، الاشتراكات) مغلقة.
+# • الترجمة عند الطلب (ar<->en) تستخدم خدمة LibreTranslate خاصة بـStaging
+#   (socia-staging-libretranslate) محمية بمفتاح API؛ لا MyMemory ولا خدمة عامة.
 #
 # ملاحظة قاعدة البيانات:
 #   Render يسمح بقاعدة Postgres مجانية واحدة فقط لكل Workspace، وقاعدة الإنتاج
@@ -67,3 +69,81 @@ services:
         sync: false                  # discord أو slack أو اتركه فارغًا لـJSON عام
       - key: EXTERNAL_MONITOR_TOKEN
         sync: false                  # سر مشترك لنقطة نبضات المراقب الخارجي (/api/external-monitor/heartbeat)
+      # ---- الترجمة عند الطلب (LibreTranslate الخاص بـStaging فقط؛ لا MyMemory ولا خدمة عامة) ----
+      # TRANSLATE_API_URL هو جذر الخدمة فقط (بدون /translate). المفتاح TRANSLATE_API_KEY هنا هو نفسه
+      # الذي يُكتب في LT_API_KEY_SEED على خدمة الترجمة؛ كلاهما sync:false ويُدخل من لوحة Render فقط.
+      - key: TRANSLATE_PROVIDER
+        value: libretranslate
+      - key: TRANSLATE_API_URL
+        value: https://socia-staging-libretranslate.onrender.com
+      - key: TRANSLATE_API_KEY
+        sync: false                  # مفتاح API لخدمة LibreTranslate (لوحة Render فقط — لا قيمة في الملف)
+      - key: TRANSLATE_REQUIRE_API_KEY
+        value: "true"                # fail-closed: بلا مفتاح تبقى الميزة معطّلة (503) بدل إرسال طلبات بلا مفتاح
+      - key: TRANSLATE_TIMEOUT_MS
+        value: "25000"               # أول طلب بعد إقلاع الخدمة الباردة يستغرق ثواني (Argos)
+      - key: TRANSLATE_MAX_CHARS
+        value: "2000"                # يطابق LT_CHAR_LIMIT وLT_API_KEY_CHAR_LIMIT
+      - key: TRANSLATE_CACHE_DAYS
+        value: "30"
+      - key: RATE_LIMIT_TRANSLATE
+        value: "30"                  # حد طلبات الترجمة لكل عميل في الدقيقة (الافتراضي في الخادم)
+
+  # ---- الترجمة: LibreTranslate خاص بـStaging (خطة free فقط) ----
+  # Render لا يوفّر Private Service على الخطة المجانية، لذلك الخدمة عامة على نطاق onrender.com
+  # لكنها محمية بمفتاح: LT_API_KEYS=true يفعّل قاعدة مفاتيح SQLite، وLT_REQUIRE_API_KEY_ORIGIN
+  # بقيمة لا تطابق أي Origin (regex "(?!)") تجعل كل طلب بلا مفتاح صالح يُرفض (400 للمفتاح الغائب،
+  # 403 للمفتاح الخاطئ) بما في ذلك /translate و/detect و/translate_file. /languages و/health فقط معفاتان.
+  # نظام ملفات Render المجاني مؤقت، لذلك الصورة (Dockerfile الغلاف) تعيد زرع قاعدة المفاتيح من
+  # LT_API_KEY_SEED عند كل إقلاع. التفاصيل والقيود في REPORT-AR.md بالحزمة.
+  - type: web
+    name: socia-staging-libretranslate
+    runtime: docker
+    dockerfilePath: deploy/libretranslate-staging/Dockerfile
+    dockerContext: .
+    plan: free
+    branch: develop
+    region: oregon
+    healthCheckPath: /health
+    autoDeployTrigger: 'off'         # لا حاجة لإعادة نشر الترجمة مع كل commit؛ التغييرات تُنشر يدويًا
+    envVars:
+      - key: LT_LOAD_ONLY
+        value: en,ar                 # لغتان فقط كما هو مُتحقَّق منه في Staging
+      - key: LT_HOST
+        value: 0.0.0.0
+      - key: LT_PORT
+        value: "10000"
+      - key: LT_THREADS
+        value: "1"                   # 512MB RAM على الخطة المجانية
+      - key: LT_DISABLE_WEB_UI
+        value: "true"
+      - key: LT_DISABLE_FILES_TRANSLATION
+        value: "true"
+      - key: LT_SUGGESTIONS
+        value: "false"
+      - key: LT_UPDATE_MODELS
+        value: "false"
+      # ---- الحماية بمفتاح API ----
+      - key: LT_API_KEYS
+        value: "true"
+      - key: LT_API_KEYS_DB_PATH
+        value: /app/db/api_keys.db
+      - key: LT_REQUIRE_API_KEY_ORIGIN
+        value: "(?!)"                # regex لا تطابق شيئًا: المفتاح إلزامي في كل طلب (لا استثناء Origin)
+      - key: LT_API_KEY_SEED
+        sync: false                  # سرّ: المفتاح الوحيد الذي يُزرع في قاعدة المفاتيح عند الإقلاع (لوحة Render فقط)
+      - key: LT_API_KEY_REQ_LIMIT
+        value: "60"                  # طلبات/دقيقة للمفتاح (يُزرع في قاعدة المفاتيح)
+      - key: LT_API_KEY_CHAR_LIMIT
+        value: "2000"                # حد أحرف الطلب للمفتاح (يُزرع في قاعدة المفاتيح)
+      # ---- حدود عامة (احتياط إضافي فوق حدود المفتاح) ----
+      - key: LT_REQ_LIMIT
+        value: "60"                  # طلبات/دقيقة
+      - key: LT_CHAR_LIMIT
+        value: "2000"                # أقصى طول نص للطلب الواحد (يطابق TRANSLATE_MAX_CHARS)
+      - key: LT_HOURLY_REQ_LIMIT
+        value: "600"                 # طلبات/ساعة
+      - key: LT_DAILY_REQ_LIMIT
+        value: "3000"                # طلبات/يوم
+      - key: LT_BATCH_LIMIT
+        value: "1"                   # لا طلبات دفعية (قائمة نصوص) — العميل يرسل نصًا واحدًا فقط
