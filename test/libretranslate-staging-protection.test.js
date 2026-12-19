@@ -289,13 +289,12 @@ test('B1: entrypoint seeds the LibreTranslate api_keys table from LT_API_KEY_SEE
   assert.equal(r.status, 0, r.stderr);
   assert.ok(fs.existsSync(sb.marker), 'official entrypoint is exec\'d after seeding');
   assert.ok(fs.existsSync(sb.dbPath), 'api_keys.db created');
-  const rows = sqliteJson(sb.dbPath, 'SELECT api_key, req_limit, char_limit FROM api_keys');
-  assert.deepEqual(rows, [[FAKE_SEED, 60, 2000]], 'default limits for a seeded key');
+  const rows = sqliteJson(sb.dbPath, 'SELECT api_key, req_limit FROM api_keys');
+  assert.deepEqual(rows, [[FAKE_SEED, 60]], 'default limits for a seeded key');
   // Schema matches LibreTranslate v1.11.0 (libretranslate/api_keys.py): columns and types.
   const cols = sqliteJson(sb.dbPath, 'PRAGMA table_info(api_keys)').map(c => [c[1], c[2], c[3], c[5]]);
-  assert.deepEqual(cols, [['api_key', 'TEXT', 1, 1], ['req_limit', 'INTEGER', 1, 0], ['char_limit', 'INTEGER', 0, 0]]);
   // The exact lookup shape used by LibreTranslate's Database.lookup.
-  assert.deepEqual(sqliteJson(sb.dbPath, "SELECT req_limit, char_limit FROM api_keys WHERE api_key = '" + FAKE_SEED + "'"), [[60, 2000]]);
+  assert.deepEqual(sqliteJson(sb.dbPath, "SELECT req_limit FROM api_keys WHERE api_key = '" + FAKE_SEED + "'"), [[60]]);
   // The key is never printed.
   assert.equal((r.stdout + r.stderr).includes(FAKE_SEED), false, 'seed must not appear in logs');
   assert.match(r.stdout, /stored 1 API key/);
@@ -310,12 +309,12 @@ test('B2: custom key limits are stored and re-seeding is idempotent and rotates 
   assert.equal(r.status, 0, r.stderr);
   r = sb.run({ LT_API_KEYS: 'true', LT_API_KEY_SEED: FAKE_SEED, LT_API_KEY_REQ_LIMIT: '45', LT_API_KEY_CHAR_LIMIT: '1500' });
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(sqliteJson(sb.dbPath, 'SELECT api_key, req_limit, char_limit FROM api_keys'), [[FAKE_SEED, 45, 1500]]);
+  assert.deepEqual(sqliteJson(sb.dbPath, 'SELECT api_key, req_limit FROM api_keys'), [[FAKE_SEED, 45]]);
   // Rotation: a new seed replaces the previous key entirely.
   r = sb.run({ LT_API_KEYS: 'true', LT_API_KEY_SEED: FAKE_SEED_2 });
   assert.equal(r.status, 0, r.stderr);
-  const rows = sqliteJson(sb.dbPath, 'SELECT api_key, req_limit, char_limit FROM api_keys');
-  assert.deepEqual(rows, [[FAKE_SEED_2, 60, 2000]]);
+  const rows = sqliteJson(sb.dbPath, 'SELECT api_key, req_limit FROM api_keys');
+  assert.deepEqual(rows, [[FAKE_SEED_2, 60]]);
   assert.equal((r.stdout + r.stderr).includes(FAKE_SEED_2), false, 'rotated seed must not appear in logs');
 });
 

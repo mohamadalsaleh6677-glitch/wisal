@@ -6,7 +6,6 @@ LibreTranslate v1.11.0 stores API keys in a small SQLite table (libretranslate/a
     CREATE TABLE IF NOT EXISTS api_keys (
         api_key    TEXT NOT NULL,
         req_limit  INTEGER NOT NULL,
-        char_limit INTEGER DEFAULT NULL,
         PRIMARY KEY(api_key)
     )
 
@@ -39,7 +38,6 @@ CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS api_keys (
     api_key    TEXT NOT NULL,
     req_limit  INTEGER NOT NULL,
-    char_limit INTEGER DEFAULT NULL,
     PRIMARY KEY(api_key)
 )
 """
@@ -87,8 +85,8 @@ def main():
         # Replace any previous key so a rotated seed revokes the old key after restart/deploy.
         conn.execute("DELETE FROM api_keys")
         conn.execute(
-            "INSERT INTO api_keys(api_key, req_limit, char_limit) VALUES(?, ?, ?)",
-            (seed, req_limit, char_limit),
+            "INSERT INTO api_keys(api_key, req_limit) VALUES(?, ?)",
+            (seed, req_limit),
         )
         conn.commit()
     except sqlite3.Error as exc:

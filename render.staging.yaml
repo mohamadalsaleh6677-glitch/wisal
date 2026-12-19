@@ -111,6 +111,8 @@ services:
         value: en,ar                 # لغتان فقط كما هو مُتحقَّق منه في Staging
       - key: LT_HOST
         value: 0.0.0.0
+      - key: PORT
+        value: "10000"
       - key: LT_PORT
         value: "10000"
       - key: LT_THREADS
