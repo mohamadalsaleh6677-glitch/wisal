@@ -1,0 +1,12 @@
+{
+  "CORSRules": [
+    {
+      "ID": "socia-staging-b2-direct-media",
+      "AllowedOrigins": ["https://socia-staging-api.onrender.com"],
+      "AllowedMethods": ["PUT", "GET", "HEAD"],
+      "AllowedHeaders": ["content-type", "x-amz-checksum-sha256", "range"],
+      "ExposeHeaders": ["ETag", "Content-Length", "Content-Range", "Accept-Ranges", "x-amz-checksum-sha256"],
+      "MaxAgeSeconds": 600
+    }
+  ]
+}

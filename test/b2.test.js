@@ -1,0 +1,515 @@
+'use strict';
+// Backblaze B2 direct media (Staging rollout) — synthetic data only, no cloud credentials.
+// A local stub speaks the S3 REST subset used here (presigned PUT/GET, HEAD, DELETE) and verifies the
+// SigV4 presigned signature + expiry, so the real @aws-sdk presigner/client code path runs offline.
+// This does NOT prove live B2 behaviour (bucket CORS, key scope, TLS): that stays for the Staging smoke test.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const DB_URL = process.env.DATABASE_URL;
+if (!DB_URL) { console.error('Set DATABASE_URL to a disposable test database'); process.exit(1); }
+const SECRET = crypto.randomBytes(24).toString('hex');
+const PW = 'Str0ng-Passw0rd-2026';
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const KB = 600;
+const KB_BUF = Buffer.concat([PNG, Buffer.alloc(KB - PNG.length, 7)]);
+const GB = 1024 ** 3;
+const sha256hex = b => crypto.createHash('sha256').update(b).digest('hex');
+const b64 = buf => Buffer.from(buf).toString('base64');
+
+// ---- stub bucket credentials (fake, test-only) ----
+const KEY_ID = 'test-key-id';
+const APP_KEY = 'test-app-secret';
+const BUCKET = 'socia-staging-b2-test';
+const REGION = 'us-east-005';
+const STUB = { checksumOnHead: false };
+
+const objects = new Map(); // `${bucket}/${key}` -> { body, ct }
+const requests = [];
+let s3srv, s3Endpoint;
+
+const enc = v => encodeURIComponent(v).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+function verifyPresigned(req, u) {
+  const q = u.searchParams;
+  if (q.get('X-Amz-Algorithm') !== 'AWS4-HMAC-SHA256') return 'bad_algorithm';
+  const cred = String(q.get('X-Amz-Credential') || '').split('/');
+  const [keyId, date, region, service] = cred;
+  if (keyId !== KEY_ID || region !== REGION || service !== 's3') return 'bad_credential';
+  const amzDate = String(q.get('X-Amz-Date') || '');
+  const expires = Number(q.get('X-Amz-Expires') || 0);
+  const t = Date.UTC(+amzDate.slice(0, 4), +amzDate.slice(4, 6) - 1, +amzDate.slice(6, 8), +amzDate.slice(9, 11), +amzDate.slice(11, 13), +amzDate.slice(13, 15));
+  if (!Number.isFinite(t) || !(expires > 0)) return 'bad_date';
+  if (Math.floor(Date.now() / 1000) > Math.floor(t / 1000) + expires) return 'expired';
+  const signedHeaders = String(q.get('X-Amz-SignedHeaders') || '').split(';').filter(Boolean);
+  const pairs = [];
+  for (const [k, v] of u.searchParams.entries()) if (k !== 'X-Amz-Signature') pairs.push([enc(k), enc(v)]);
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)));
+  const canonQuery = pairs.map(([k, v]) => k + '=' + v).join('&');
+  const canonicalHeaders = signedHeaders.map(h => {
+    const v = h === 'host' ? req.headers.host : req.headers[h];
+    return h + ':' + String(v == null ? '' : v).trim().replace(/\s+/g, ' ') + '\n';
+  }).join('');
+  const canonicalRequest = [req.method, u.pathname, canonQuery, canonicalHeaders, signedHeaders.join(';'), 'UNSIGNED-PAYLOAD'].join('\n');
+  const scope = `${date}/${region}/s3/aws4_request`;
+  const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, crypto.createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
+  const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
+  const kSigning = hmac(hmac(hmac(hmac('AWS4' + APP_KEY, date), region), 's3'), 'aws4_request');
+  const expected = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+  return expected === String(q.get('X-Amz-Signature') || '') ? null : 'signature_mismatch';
+}
+
+function startStub() {
+  s3srv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const u = new URL(req.url, 'http://stub');
+      const rec = { method: req.method, path: u.pathname, query: u.search, range: req.headers.range || null, ct: req.headers['content-type'] || null, rejected: null };
+      requests.push(rec);
+      const m = /^\/([^/]+)\/(.+)$/.exec(u.pathname);
+      if (!m || m[1] !== BUCKET) { res.writeHead(404, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>NoSuchBucket</Code></Error>'); }
+      const k = m[1] + '/' + m[2];
+      const presigned = u.searchParams.has('X-Amz-Signature');
+      if (presigned) {
+        const err = verifyPresigned(req, u);
+        if (err) { rec.rejected = err; res.writeHead(403, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>AccessDenied</Code><Message>' + err + '</Message></Error>'); }
+      } else if (!/^AWS4-HMAC-SHA256 /.test(String(req.headers.authorization || ''))) {
+        rec.rejected = 'unsigned'; res.writeHead(403, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>AccessDenied</Code></Error>');
+      }
+      if (req.method === 'PUT') {
+        const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        const ck = String(req.headers['x-amz-checksum-sha256'] || '');
+        if (!ct || !ck) { rec.rejected = 'missing_signed_header'; res.writeHead(403, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>AccessDenied</Code><Message>missing signed header</Message></Error>'); }
+        if (b64(Buffer.from(sha256hex(body), 'hex')) !== ck) { rec.rejected = 'checksum'; res.writeHead(400, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>XAmzContentChecksumMismatch</Code></Error>'); }
+        objects.set(k, { body: Buffer.from(body), ct });
+        res.writeHead(200, { ETag: '"stub-etag"', 'x-amz-checksum-sha256': ck }); return res.end();
+      }
+      const it = objects.get(k);
+      if (req.method === 'HEAD') {
+        if (!it) { res.writeHead(404); return res.end(); }
+        const h = { 'Content-Type': it.ct, 'Content-Length': String(it.body.length), 'Accept-Ranges': 'bytes' };
+        if (STUB.checksumOnHead) h['x-amz-checksum-sha256'] = b64(Buffer.from(sha256hex(it.body), 'hex'));
+        res.writeHead(200, h); return res.end();
+      }
+      if (req.method === 'GET') {
+        if (!it) { res.writeHead(404, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>NoSuchKey</Code></Error>'); }
+        const r = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ''));
+        if (r) {
+          const len = it.body.length, s = Number(r[1]), e = r[2] === '' ? len - 1 : Math.min(Number(r[2]), len - 1);
+          if (s >= len || s > e) { res.writeHead(416, { 'Content-Range': 'bytes */' + len }); return res.end(); }
+          const part = it.body.subarray(s, e + 1);
+          res.writeHead(206, { 'Content-Type': it.ct, 'Content-Length': String(part.length), 'Content-Range': `bytes ${s}-${e}/${len}`, 'Accept-Ranges': 'bytes' });
+          return res.end(part);
+        }
+        res.writeHead(200, { 'Content-Type': it.ct, 'Content-Length': String(it.body.length), 'Accept-Ranges': 'bytes' });
+        return res.end(it.body);
+      }
+      if (req.method === 'DELETE') { objects.delete(k); res.writeHead(204); return res.end(); }
+      res.writeHead(405); res.end();
+    });
+  });
+  return new Promise(resolve => s3srv.listen(0, '127.0.0.1', () => { s3Endpoint = `http://127.0.0.1:${s3srv.address().port}`; resolve(); }));
+}
+
+const { createApp } = require('../src/server');
+const { createB2 } = require('../src/b2');
+const { validateCorsConfig } = require('../scripts/b2/apply-cors');
+
+const baseEnv = () => ({
+  DATABASE_URL: DB_URL, JWT_SECRET: SECRET, STORAGE_DRIVER: 'db', TRUST_PROXY: '0', NODE_ENV: 'test',
+  UPLOAD_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'socia-b2-')),
+  RATE_LIMIT_LOGIN: '1000', RATE_LIMIT_REGISTER: '1000', RATE_LIMIT_API: '100000', RATE_LIMIT_WRITE: '100000',
+  B2_BUCKET: BUCKET, B2_REGION: REGION, B2_ENDPOINT: s3Endpoint, B2_FORCE_PATH_STYLE: 'true',
+  B2_KEY_ID: KEY_ID, B2_APP_KEY: APP_KEY, B2_MAX_UPLOAD_MB: '1',
+});
+
+async function makeCtx(overrides = {}) {
+  const ctx = await createApp({ ...baseEnv(), ...overrides });
+  const srv = await new Promise(resolve => { const s = ctx.app.listen(0, '127.0.0.1', () => resolve(s)); });
+  return { ctx, srv, base: `http://127.0.0.1:${srv.address().port}` };
+}
+async function closeCtx(c) { await new Promise(r => c.srv.close(r)); await c.ctx.pool.end(); }
+
+async function R(base, method, p, { token, json, form, headers = {}, redirect = 'follow' } = {}) {
+  const h = { ...headers };
+  if (token) h.Authorization = 'Bearer ' + token;
+  let body;
+  if (json !== undefined) { h['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+  else if (form) body = form;
+  const r = await fetch(base + p, { method, headers: h, body, redirect });
+  const ct = r.headers.get('content-type') || '';
+  let data = null;
+  if (redirect !== 'manual') {
+    if (ct.includes('json')) data = await r.json();
+    else if (ct.startsWith('image/')) data = Buffer.from(await r.arrayBuffer());
+    else data = await r.text();
+  }
+  return { status: r.status, headers: r.headers, data };
+}
+async function reg(base, username) {
+  const r = await R(base, 'POST', '/api/auth/register', { json: { username, password: PW, display_name: username } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  return { token: r.data.token, id: r.data.user.id, username };
+}
+function imgForm() {
+  const fd = new FormData();
+  fd.append('kind', 'photo'); fd.append('caption', 'legacy');
+  fd.append('media', new Blob([PNG], { type: 'image/png' }), 'pic.png');
+  return fd;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const TRUNCATE = `TRUNCATE users, posts, likes, comments, follows, saves, notifications, stories, story_views,
+  messages, media_files, media_access, user_blocks, reports, conversation_prefs, b2_media, b2_quota_events RESTART IDENTITY CASCADE`;
+async function resetDb(pool) { await pool.query(TRUNCATE); }
+
+let main, owner, other;
+const initBody = (over = {}) => ({ content_type: 'image/png', size: PNG.length, sha256: sha256hex(PNG), filename: 'pic.png', ...over });
+async function initUpload(base, token, over = {}) {
+  const r = await R(base, 'POST', '/api/b2/media', { token, json: initBody(over) });
+  return r;
+}
+async function putPresigned(init, body, headers) {
+  const h = { ...init.data.upload.headers, ...(headers || {}) };
+  const r = await fetch(init.data.upload.url, { method: 'PUT', headers: h, body });
+  return { status: r.status, text: await r.text() };
+}
+async function uploadReady(base, token, over = {}, body = PNG, ct) {
+  const init = await initUpload(base, token, over);
+  assert.equal(init.status, 201, JSON.stringify(init.data));
+  const h = ct ? { 'Content-Type': ct } : undefined;
+  const put = await putPresigned(init, body, h);
+  assert.equal(put.status, 200, put.text);
+  const fin = await R(base, 'POST', `/api/b2/media/${init.data.id}/finalize`, { token });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  return { init, fin };
+}
+
+before(async () => {
+  await startStub();
+  main = await makeCtx({ B2_STORAGE_ENABLED: 'true' });
+});
+after(async () => {
+  if (main) await closeCtx(main);
+  if (s3srv) s3srv.close();
+});
+
+// ---------------------------------------------------------------------------
+test('1) flag closed (default): /api/b2/* does not exist; legacy media_files + /media/:file keep working', async () => {
+  const c = await makeCtx({ B2_STORAGE_ENABLED: 'false' });
+  try {
+    await resetDb(c.ctx.pool);
+    assert.equal(c.ctx.b2.enabled, false);
+    const u = await reg(c.base, 'off_user');
+    assert.equal((await R(c.base, 'GET', '/api/b2/status', { token: u.token })).status, 404);
+    assert.equal((await initUpload(c.base, u.token)).status, 404, 'init route not mounted when flag is off');
+    const up = await R(c.base, 'POST', '/api/posts', { token: u.token, form: imgForm() });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const name = up.data.media_path.replace(/^\/media\//, '');
+    const row = await c.ctx.pool.query('SELECT 1 FROM media_files WHERE name=$1', [name]);
+    assert.equal(row.rowCount, 1, 'legacy upload still stored in media_files');
+    const full = await fetch(c.base + up.data.media_path);
+    assert.equal(full.status, 200);
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), PNG);
+    const ranged = await fetch(c.base + up.data.media_path, { headers: { Range: 'bytes=0-7' } });
+    assert.equal(ranged.status, 206);
+    assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), PNG.subarray(0, 8));
+  } finally { await closeCtx(c); }
+});
+
+test('2) flag on without credentials: fails closed (503), status reports unconfigured, legacy media untouched', async () => {
+  const c = await makeCtx({ B2_STORAGE_ENABLED: 'true', B2_KEY_ID: '', B2_APP_KEY: '' });
+  try {
+    await resetDb(c.ctx.pool);
+    assert.equal(c.ctx.b2.enabled, true);
+    assert.equal(c.ctx.b2.configured, false);
+    const u = await reg(c.base, 'nocreds_user');
+    const st = await R(c.base, 'GET', '/api/b2/status', { token: u.token });
+    assert.equal(st.status, 200); assert.equal(st.data.enabled, true); assert.equal(st.data.configured, false);
+    const init = await initUpload(c.base, u.token);
+    assert.equal(init.status, 503); assert.equal(init.data.error, 'b2_not_configured');
+    const up = await R(c.base, 'POST', '/api/posts', { token: u.token, form: imgForm() });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+    const media = await fetch(c.base + up.data.media_path);
+    assert.equal(media.status, 200); assert.deepEqual(Buffer.from(await media.arrayBuffer()), PNG);
+  } finally { await closeCtx(c); }
+});
+
+test('3) auth, validation and happy path: pending -> direct PUT -> finalize ready -> 302 presigned GET with Range -> HEAD liveness', async () => {
+  await resetDb(main.ctx.pool);
+  owner = await reg(main.base, 'b2_owner');
+  other = await reg(main.base, 'b2_other');
+
+  // --- unauthorized / unauthenticated ---
+  assert.equal((await R(main.base, 'GET', '/api/b2/status')).status, 401);
+  assert.equal((await R(main.base, 'POST', '/api/b2/media', { json: initBody() })).status, 401);
+  // --- validation ---
+  assert.equal((await initUpload(main.base, owner.token, { content_type: 'application/x-msdownload' })).status, 400);
+  assert.equal((await initUpload(main.base, owner.token, { sha256: 'abc' })).status, 400);
+  assert.equal((await initUpload(main.base, owner.token, { size: 0 })).status, 400);
+  const big = await initUpload(main.base, owner.token, { size: 2 * 1024 * 1024 });
+  assert.equal(big.status, 413); assert.equal(big.data.error, 'file_too_large');
+
+  // --- init: pending + short-lived presigned PUT with signed content-type + checksum header ---
+  const init = await initUpload(main.base, owner.token);
+  assert.equal(init.status, 201, JSON.stringify(init.data));
+  assert.equal(init.data.state, 'pending');
+  const u = new URL(init.data.upload.url);
+  assert.equal(u.searchParams.get('X-Amz-Algorithm'), 'AWS4-HMAC-SHA256');
+  assert.equal(u.searchParams.get('X-Amz-Expires'), '300');
+  assert.ok(u.searchParams.get('X-Amz-Signature'));
+  const signed = u.searchParams.get('X-Amz-SignedHeaders').split(';');
+  assert.ok(signed.includes('content-type'), 'content-type is a signed header');
+  assert.ok(signed.includes('x-amz-checksum-sha256') || u.searchParams.get('x-amz-checksum-sha256') === b64(Buffer.from(sha256hex(PNG), 'hex')), 'checksum is bound to the signature (signed header or signed query param)');
+  assert.equal(init.data.upload.headers['Content-Type'], 'image/png');
+  assert.equal(init.data.upload.headers['x-amz-checksum-sha256'], b64(Buffer.from(sha256hex(PNG), 'hex')));
+  assert.ok(!/content-type=/i.test(u.search), 'content-type is never hoisted into the query string');
+  const key = init.data.object_key;
+
+  // pending object cannot be read before finalize
+  const early = await R(main.base, 'GET', `/api/b2/media/${init.data.id}?redirect=0`, { token: owner.token });
+  assert.equal(early.status, 409); assert.equal(early.data.error, 'not_ready');
+
+  // --- direct upload to the bucket (not through Render) ---
+  const put = await putPresigned(init, PNG);
+  assert.equal(put.status, 200, put.text);
+  assert.ok(objects.has(BUCKET + '/' + key), 'object exists in the stub bucket');
+
+  // --- finalize: size + type + sha256 verified ---
+  const fin = await R(main.base, 'POST', `/api/b2/media/${init.data.id}/finalize`, { token: owner.token });
+  assert.equal(fin.status, 200, JSON.stringify(fin.data));
+  assert.equal(fin.data.state, 'ready');
+  assert.equal(fin.data.verified_size, PNG.length);
+  assert.equal(fin.data.verified_sha256, sha256hex(PNG));
+  assert.equal(fin.data.verified_type, 'image/png');
+  // idempotent finalize
+  const fin2 = await R(main.base, 'POST', `/api/b2/media/${init.data.id}/finalize`, { token: owner.token });
+  assert.equal(fin2.status, 200); assert.equal(fin2.data.state, 'ready');
+
+  // --- ownership: another user cannot read, finalize or delete a private object ---
+  assert.equal((await R(main.base, 'GET', `/api/b2/media/${init.data.id}?redirect=0`, { token: other.token })).status, 404);
+  assert.equal((await R(main.base, 'POST', `/api/b2/media/${init.data.id}/finalize`, { token: other.token })).status, 404);
+  assert.equal((await R(main.base, 'DELETE', `/api/b2/media/${init.data.id}`, { token: other.token })).status, 404);
+
+  // --- playback: HEAD liveness happened before signing, then 302 to a short-lived presigned GET ---
+  const before = requests.length;
+  const redir = await R(main.base, 'GET', `/api/b2/media/${init.data.id}`, { token: owner.token, redirect: 'manual', headers: { Accept: 'text/html' } });
+  assert.equal(redir.status, 302);
+  assert.equal(redir.headers.get('cache-control'), 'no-store');
+  const loc = new URL(redir.headers.get('location'));
+  assert.equal(loc.searchParams.get('X-Amz-Expires'), '120');
+  assert.ok(loc.searchParams.get('X-Amz-Signature'));
+  assert.ok(requests.slice(before).some(r => r.method === 'HEAD'), 'HEAD liveness check ran before presigning');
+  assert.ok(!requests.slice(before).some(r => r.method === 'GET'), 'no media bytes fetched through the API');
+
+  // Range is served directly by the bucket (206 + Content-Range)
+  const ranged = await fetch(loc, { headers: { Range: 'bytes=0-7' } });
+  assert.equal(ranged.status, 206);
+  assert.equal(ranged.headers.get('content-range'), `bytes 0-7/${PNG.length}`);
+  assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), PNG.subarray(0, 8));
+  const full = await fetch(loc);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), PNG);
+
+  // JSON mode for API clients
+  const js = await R(main.base, 'GET', `/api/b2/media/${init.data.id}?redirect=0`, { token: owner.token });
+  assert.equal(js.status, 200); assert.equal(js.data.method, 'GET'); assert.equal(js.data.expires_in, 120);
+  assert.equal(js.data.size, PNG.length); assert.equal(js.data.range_supported, true);
+
+  // public visibility allows another signed-in user; private stays private
+  const pub = await uploadReady(main.base, owner.token, { visibility: 'public' });
+  const pubGet = await R(main.base, 'GET', `/api/b2/media/${pub.init.data.id}?redirect=0`, { token: other.token });
+  assert.equal(pubGet.status, 200);
+  assert.equal((await R(main.base, 'GET', `/api/b2/media/${pub.init.data.id}?redirect=0`, { token: owner.token })).status, 200);
+
+  // --- HEAD liveness before signing: vanished object is never signed ---
+  objects.delete(BUCKET + '/' + key);
+  const gone = await R(main.base, 'GET', `/api/b2/media/${init.data.id}?redirect=0`, { token: owner.token });
+  assert.equal(gone.status, 404); assert.equal(gone.data.error, 'object_missing');
+  const row = (await main.ctx.pool.query('SELECT state, error_code FROM b2_media WHERE id=$1', [init.data.id])).rows[0];
+  assert.equal(row.state, 'failed'); assert.equal(row.error_code, 'object_missing');
+  const again = await R(main.base, 'GET', `/api/b2/media/${init.data.id}?redirect=0`, { token: owner.token });
+  assert.equal(again.status, 409, 'a failed object is not signed either');
+});
+
+test('4) expired presigned URLs (PUT + GET) and expired upload session', async () => {
+  const short = await makeCtx({ B2_STORAGE_ENABLED: 'true', B2_PRESIGN_PUT_TTL_SECONDS: '1', B2_PRESIGN_GET_TTL_SECONDS: '1', B2_UPLOAD_SESSION_TTL_SECONDS: '1' });
+  try {
+    const putInit = await initUpload(short.base, owner.token);
+    assert.equal(putInit.status, 201);
+    const sessionInit = await initUpload(short.base, owner.token);
+    assert.equal(sessionInit.status, 201);
+    // a ready object uploaded with the normal TTL (main ctx), read URL requested with 1s TTL
+    const ready = await uploadReady(main.base, owner.token);
+    const getUrl = new URL((await R(short.base, 'GET', `/api/b2/media/${ready.init.data.id}?redirect=0`, { token: owner.token })).data.url);
+    assert.equal(getUrl.searchParams.get('X-Amz-Expires'), '1');
+    await sleep(2300);
+
+    const put = await putPresigned(putInit, PNG);
+    assert.equal(put.status, 403, 'expired presigned PUT is rejected by the bucket');
+    assert.ok(/expired/.test(put.text));
+    const get = await fetch(getUrl);
+    assert.equal(get.status, 403, 'expired presigned GET is rejected by the bucket');
+    assert.ok((await get.text()).includes('expired'));
+    const fin = await R(short.base, 'POST', `/api/b2/media/${sessionInit.data.id}/finalize`, { token: owner.token });
+    assert.equal(fin.status, 410); assert.equal(fin.data.error, 'upload_expired');
+    const row = (await short.ctx.pool.query('SELECT state, error_code FROM b2_media WHERE id=$1', [sessionInit.data.id])).rows[0];
+    assert.equal(row.state, 'failed'); assert.equal(row.error_code, 'upload_expired');
+    // expired pending sessions are swept and release their quota reservation
+    await short.ctx.b2.sweepExpired();
+    const u = await short.ctx.b2.usage();
+    assert.equal(u.pendingCount, 0);
+  } finally { await closeCtx(short); }
+});
+
+test('5) wrong size / type / SHA-256: rejected at finalize, marked failed, object cleaned up', async () => {
+  // 5a) wrong SHA-256 sent on PUT: the bucket itself rejects the body (signed checksum header)
+  const initPut = await initUpload(main.base, owner.token);
+  assert.equal(initPut.status, 201);
+  const badBody = Buffer.from(PNG); badBody[badBody.length - 1] ^= 0xff;
+  const put = await putPresigned(initPut, badBody);
+  assert.equal(put.status, 400); assert.ok(put.text.includes('XAmzContentChecksumMismatch'));
+  assert.ok(!objects.has(BUCKET + '/' + initPut.data.object_key), 'rejected body is not stored');
+
+  // 5b) size mismatch found at finalize (object stored with an extra byte)
+  const iSize = await initUpload(main.base, owner.token);
+  objects.set(BUCKET + '/' + iSize.data.object_key, { body: Buffer.concat([PNG, Buffer.from('x')]), ct: 'image/png' });
+  const fSize = await R(main.base, 'POST', `/api/b2/media/${iSize.data.id}/finalize`, { token: owner.token });
+  assert.equal(fSize.status, 422); assert.equal(fSize.data.error, 'size_mismatch'); assert.equal(fSize.data.state, 'failed');
+  assert.ok(!objects.has(BUCKET + '/' + iSize.data.object_key), 'mismatched object deleted from the bucket');
+  assert.equal((await R(main.base, 'POST', `/api/b2/media/${iSize.data.id}/finalize`, { token: owner.token })).status, 409);
+
+  // 5c) type mismatch found at finalize
+  const iType = await initUpload(main.base, owner.token);
+  objects.set(BUCKET + '/' + iType.data.object_key, { body: Buffer.from(PNG), ct: 'image/jpeg' });
+  const fType = await R(main.base, 'POST', `/api/b2/media/${iType.data.id}/finalize`, { token: owner.token });
+  assert.equal(fType.status, 422); assert.equal(fType.data.error, 'type_mismatch'); assert.equal(fType.data.state, 'failed');
+  assert.ok(!objects.has(BUCKET + '/' + iType.data.object_key));
+
+  // 5d) SHA-256 mismatch with matching size + type (same-length different bytes)
+  const iSha = await initUpload(main.base, owner.token);
+  objects.set(BUCKET + '/' + iSha.data.object_key, { body: Buffer.from(badBody), ct: 'image/png' });
+  const fSha = await R(main.base, 'POST', `/api/b2/media/${iSha.data.id}/finalize`, { token: owner.token });
+  assert.equal(fSha.status, 422); assert.equal(fSha.data.error, 'sha256_mismatch'); assert.equal(fSha.data.state, 'failed');
+  assert.ok(!objects.has(BUCKET + '/' + iSha.data.object_key));
+
+  // 5e) finalize with no object uploaded at all
+  const iMissing = await initUpload(main.base, owner.token);
+  const fMissing = await R(main.base, 'POST', `/api/b2/media/${iMissing.data.id}/finalize`, { token: owner.token });
+  assert.equal(fMissing.status, 409); assert.equal(fMissing.data.error, 'upload_missing'); assert.equal(fMissing.data.state, 'failed');
+
+  // every mismatched object is recorded as failed (never ready) and its reservation is released
+  const rows = (await main.ctx.pool.query('SELECT state, error_code FROM b2_media WHERE id = ANY($1::bigint[]) ORDER BY id',
+    [[iSize.data.id, iType.data.id, iSha.data.id, iMissing.data.id]])).rows;
+  assert.deepEqual(rows.map(r => r.error_code), ['size_mismatch', 'type_mismatch', 'sha256_mismatch', 'upload_missing']);
+  assert.ok(rows.every(r => r.state === 'failed'));
+});
+
+test('6) delete: real DeleteObject + HEAD confirmation -> deleted; idempotent; no presigned read afterwards', async () => {
+  const { init } = await uploadReady(main.base, owner.token);
+  const key = init.data.object_key;
+  assert.ok(objects.has(BUCKET + '/' + key));
+  const del = await R(main.base, 'DELETE', `/api/b2/media/${init.data.id}`, { token: owner.token });
+  assert.equal(del.status, 200, JSON.stringify(del.data));
+  assert.equal(del.data.deleted, true); assert.equal(del.data.state, 'deleted');
+  assert.ok(!objects.has(BUCKET + '/' + key), 'object really removed from the bucket');
+  const row = (await main.ctx.pool.query('SELECT state, deleted_at FROM b2_media WHERE id=$1', [init.data.id])).rows[0];
+  assert.equal(row.state, 'deleted'); assert.ok(row.deleted_at);
+  // idempotent
+  const del2 = await R(main.base, 'DELETE', `/api/b2/media/${init.data.id}`, { token: owner.token });
+  assert.equal(del2.status, 200); assert.equal(del2.data.state, 'deleted');
+  // read after delete: 410, no signature
+  const get = await R(main.base, 'GET', `/api/b2/media/${init.data.id}?redirect=0`, { token: owner.token });
+  assert.equal(get.status, 410); assert.equal(get.data.error, 'deleted');
+  // another user still gets 404 (not even the deleted state is disclosed)
+  assert.equal((await R(main.base, 'DELETE', `/api/b2/media/${init.data.id}`, { token: other.token })).status, 404);
+  // deleting a pending upload cleans a possibly-uploaded object too
+  const p = await initUpload(main.base, owner.token);
+  const pKey = p.data.object_key;
+  assert.equal((await putPresigned(p, PNG)).status, 200);
+  const delP = await R(main.base, 'DELETE', `/api/b2/media/${p.data.id}`, { token: owner.token });
+  assert.equal(delP.status, 200);
+  assert.ok(!objects.has(BUCKET + '/' + pKey), 'pending upload object removed by delete');
+});
+
+test('7) quota: alerts at 5GB/7GB thresholds, hard stop at 8GB, reservations include pending uploads', async () => {
+  const c = await makeCtx({
+    B2_STORAGE_ENABLED: 'true', B2_MAX_UPLOAD_MB: '1',
+    B2_QUOTA_ALERT_1_GB: String(1000 / GB), B2_QUOTA_ALERT_2_GB: String(2000 / GB), B2_QUOTA_HARD_LIMIT_GB: String(3000 / GB),
+  });
+  try {
+    await c.ctx.pool.query('TRUNCATE b2_media, b2_quota_events RESTART IDENTITY CASCADE');
+    const kb = (n = 1) => ({ content_type: 'image/png', size: KB * n, sha256: sha256hex(KB_BUF), filename: 'k.png' });
+    // 600B -> below first alert (1000B)
+    const a = await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: kb(1) });
+    assert.equal(a.status, 201);
+    let ev = (await c.ctx.pool.query('SELECT threshold_label FROM b2_quota_events ORDER BY id')).rows.map(r => r.threshold_label);
+    assert.deepEqual(ev, []);
+    // +600B = 1200B -> first alert fires exactly once
+    const b = await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: kb(1) });
+    assert.equal(b.status, 201);
+    ev = (await c.ctx.pool.query('SELECT threshold_label FROM b2_quota_events ORDER BY id')).rows.map(r => r.threshold_label);
+    assert.equal(ev.length, 1);
+    // +600B = 1800B -> still only the first alert
+    assert.equal((await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: kb(1) })).status, 201);
+    ev = (await c.ctx.pool.query('SELECT threshold_label FROM b2_quota_events ORDER BY id')).rows.map(r => r.threshold_label);
+    assert.equal(ev.length, 1, 'no duplicate alert for the same threshold');
+    // +600B = 2400B -> second alert fires
+    assert.equal((await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: kb(1) })).status, 201);
+    ev = (await c.ctx.pool.query('SELECT threshold_label FROM b2_quota_events ORDER BY id')).rows.map(r => r.threshold_label);
+    assert.equal(ev.length, 2);
+    // +600B = 3000B (exactly the hard limit) -> allowed
+    assert.equal((await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: kb(1) })).status, 201);
+    // +1 byte more -> refused (507) before any object can be uploaded
+    const over = await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: { ...kb(1), size: KB + 1 } });
+    assert.equal(over.status, 507); assert.equal(over.data.error, 'storage_quota_exceeded');
+    assert.equal(over.data.limit_bytes, 3000);
+    // a normal init is refused as well while pending reservations fill the bucket
+    assert.equal((await R(c.base, 'POST', '/api/b2/media', { token: owner.token, json: kb(1) })).status, 507);
+    // status reports thresholds + usage
+    const st = await R(c.base, 'GET', '/api/b2/status', { token: owner.token });
+    assert.equal(st.status, 200);
+    assert.equal(st.data.limits.hard_limit_bytes, 3000);
+    assert.equal(st.data.usage.used_bytes, 3000);
+    assert.equal(st.data.quota_events.length, 2);
+  } finally { await closeCtx(c); }
+});
+
+test('8) CORS policy: Staging origin only, no wildcard, limited methods', () => {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'b2', 'cors-staging.json'), 'utf8'));
+  assert.deepEqual(validateCorsConfig(cfg), []);
+  assert.deepEqual(cfg.CORSRules[0].AllowedOrigins, ['https://socia-staging-api.onrender.com']);
+  assert.deepEqual(cfg.CORSRules[0].AllowedMethods, ['PUT', 'GET', 'HEAD']);
+  assert.ok(!JSON.stringify(cfg).includes('*'));
+  assert.ok(validateCorsConfig({ CORSRules: [{ AllowedOrigins: ['*'], AllowedMethods: ['GET'] }] }).length > 0, 'wildcard refused');
+  assert.ok(validateCorsConfig({ CORSRules: [{ AllowedOrigins: ['https://socia.example.com'], AllowedMethods: ['GET'] }] }).length > 0, 'non-staging origin refused');
+  assert.ok(validateCorsConfig({ CORSRules: [{ AllowedOrigins: ['https://socia-staging-api.onrender.com'], AllowedMethods: ['DELETE'] }] }).length > 0, 'DELETE not allowed');
+});
+
+test('9) flag closure semantics: createB2 is dark unless explicitly enabled, status limits default to 5/7/8GB', async () => {
+  for (const v of [undefined, '', '0', 'false', 'off', 'no']) {
+    const b = createB2({ pool: null, env: { B2_STORAGE_ENABLED: v }, auth() {}, writeLimiter() {} });
+    assert.equal(b.enabled, false, `B2_STORAGE_ENABLED=${v} must stay dark`);
+    assert.equal(b.router, null);
+  }
+  const on = createB2({ pool: {}, env: { B2_STORAGE_ENABLED: 'true', B2_BUCKET: BUCKET, B2_KEY_ID: 'k', B2_APP_KEY: 's' }, auth() {}, writeLimiter() {} });
+  assert.equal(on.enabled, true); assert.equal(on.configured, true);
+  assert.equal(on.config.alert1Bytes, 5 * GB);
+  assert.equal(on.config.alert2Bytes, 7 * GB);
+  assert.equal(on.config.hardLimitBytes, 8 * GB);
+  assert.equal(on.config.putTtl, 300);
+  assert.equal(on.config.getTtl, 120);
+  assert.deepEqual(on.config.allowedOrigins, ['https://socia-staging-api.onrender.com']);
+  assert.deepEqual(on.states, ['pending', 'ready', 'failed', 'deleted']);
+  // real endpoint/bucket defaults documented for Staging
+  const stg = createB2({ pool: {}, env: { B2_STORAGE_ENABLED: 'true' }, auth() {}, writeLimiter() {} });
+  assert.equal(stg.config.region, 'us-east-005');
+  assert.equal(stg.config.endpoint, 'https://s3.us-east-005.backblazeb2.com');
+});

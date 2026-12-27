@@ -1,0 +1,380 @@
+'use strict';
+// Backblaze B2 direct media for the Staging rollout.
+// Everything here is OFF unless B2_STORAGE_ENABLED=true (default closed = safe rollback: no routes are
+// mounted, nothing is created or migrated, and the legacy media_files + /media/:file path is untouched).
+//
+// Flow (media bytes never pass through Render):
+//   1. POST /api/b2/media            -> validates type/size/sha256 + bucket quota, inserts a `pending` row
+//                                       and returns a short-lived presigned PUT URL (Content-Type and
+//                                       x-amz-checksum-sha256 are signed headers; the client must send both).
+//   2. client PUTs straight to B2    -> B2 rejects a body whose SHA-256 does not match the signed header.
+//   3. POST /api/b2/media/:id/finalize -> HEAD the object, verify size + type + SHA-256, mark `ready`
+//                                       (mismatch/expiry -> `failed`, object cleaned up best effort).
+//   4. GET  /api/b2/media/:id        -> HEAD liveness check, then 302 to a short-lived presigned GET
+//                                       (Range is sent by the client to B2 after the redirect).
+//   5. DELETE /api/b2/media/:id      -> DeleteObject, confirm with HEAD, mark `deleted`.
+// States: pending -> ready | failed ; ready|failed|pending -> deleted.
+const express = require('express');
+const crypto = require('crypto');
+const { EXT_BY_MIME } = require('./storage');
+
+const GB = 1024 ** 3;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const STATES = ['pending', 'ready', 'failed', 'deleted'];
+
+function flag(v) { return /^(1|true|yes|on)$/i.test(String(v == null ? '' : v).trim()); }
+function posNum(v, def) { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : def; }
+function parseId(v) { return /^\d{1,15}$/.test(String(v || '')) ? Number(v) : null; }
+
+function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () => {} }) {
+  // Master switch: anything other than an explicit truthy value keeps the whole module dark.
+  if (!flag(env.B2_STORAGE_ENABLED)) return { enabled: false, configured: false, router: null };
+
+  const alert1Gb = posNum(env.B2_QUOTA_ALERT_1_GB, 5);
+  const alert2Gb = Math.max(alert1Gb, posNum(env.B2_QUOTA_ALERT_2_GB, 7));
+  const hardGb = Math.max(alert2Gb, posNum(env.B2_QUOTA_HARD_LIMIT_GB, 8));
+  const cfg = {
+    bucket: String(env.B2_BUCKET || '').trim(),
+    region: String(env.B2_REGION || 'us-east-005').trim(),
+    endpoint: String(env.B2_ENDPOINT || 'https://s3.us-east-005.backblazeb2.com').trim(),
+    keyId: String(env.B2_KEY_ID || '').trim(),
+    appKey: String(env.B2_APP_KEY || '').trim(),
+    forcePathStyle: flag(env.B2_FORCE_PATH_STYLE),
+    putTtl: Math.max(1, Math.floor(posNum(env.B2_PRESIGN_PUT_TTL_SECONDS, 300))),
+    getTtl: Math.max(1, Math.floor(posNum(env.B2_PRESIGN_GET_TTL_SECONDS, 120))),
+    sessionTtl: Math.max(1, Math.floor(posNum(env.B2_UPLOAD_SESSION_TTL_SECONDS, 900))),
+    maxUploadBytes: Math.max(1, Math.floor(posNum(env.B2_MAX_UPLOAD_MB, 25) * 1024 * 1024)),
+    alert1Bytes: Math.floor(alert1Gb * GB),
+    alert2Bytes: Math.floor(alert2Gb * GB),
+    hardLimitBytes: Math.floor(hardGb * GB),
+    allowedOrigins: String(env.B2_ALLOWED_ORIGINS || 'https://socia-staging-api.onrender.com')
+      .split(',').map(s => s.trim()).filter(Boolean),
+  };
+  const configured = !!(cfg.bucket && cfg.region && cfg.endpoint && cfg.keyId && cfg.appKey);
+
+  let s3 = null;
+  function sdk() {
+    if (s3) return s3;
+    const c = require('@aws-sdk/client-s3');
+    const p = require('@aws-sdk/s3-request-presigner');
+    const client = new c.S3Client({
+      region: cfg.region,
+      endpoint: cfg.endpoint,
+      forcePathStyle: cfg.forcePathStyle,
+      credentials: { accessKeyId: cfg.keyId, secretAccessKey: cfg.appKey },
+      // Only add checksums when an operation requires them; otherwise newer SDK versions add
+      // CRC32 headers/query params that B2 does not accept on presigned PUTs.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
+    s3 = { client, getSignedUrl: p.getSignedUrl, ...c };
+    return s3;
+  }
+
+  const httpStatus = e => (e && e.$metadata && e.$metadata.httpStatusCode) || 0;
+  const isNotFound = e => httpStatus(e) === 404 || (e && (e.name === 'NotFound' || e.name === 'NoSuchKey'));
+  const isOk = e => { const s = httpStatus(e); return s >= 200 && s < 300; };
+
+  async function headObject(key) {
+    const { client, HeadObjectCommand } = sdk();
+    try {
+      const r = await client.send(new HeadObjectCommand({ Bucket: cfg.bucket, Key: key }));
+      return { size: Number(r.ContentLength || 0), contentType: String(r.ContentType || '').split(';')[0].trim().toLowerCase(), sha256: r.ChecksumSHA256 || null };
+    } catch (e) { if (isNotFound(e)) return null; throw e; }
+  }
+  async function deleteObject(key) {
+    const { client, DeleteObjectCommand } = sdk();
+    await client.send(new DeleteObjectCommand({ Bucket: cfg.bucket, Key: key }));
+  }
+  // Streams the object through the server only to hash it (never buffered as a whole, never sent to a client).
+  async function hashObject(key) {
+    const { client, GetObjectCommand } = sdk();
+    const r = await client.send(new GetObjectCommand({ Bucket: cfg.bucket, Key: key }));
+    const h = crypto.createHash('sha256');
+    for await (const chunk of r.Body) h.update(chunk);
+    return h.digest('hex');
+  }
+  async function presignPut(key, contentType, sha256Hex) {
+    const { client, getSignedUrl, PutObjectCommand } = sdk();
+    const cmd = new PutObjectCommand({
+      Bucket: cfg.bucket, Key: key, ContentType: contentType,
+      ChecksumSHA256: Buffer.from(sha256Hex, 'hex').toString('base64'),
+    });
+    return getSignedUrl(client, cmd, {
+      expiresIn: cfg.putTtl,
+      signableHeaders: new Set(['content-type', 'x-amz-checksum-sha256']),
+      // Keep the checksum as a required signed header (the presigner otherwise hoists it into the query).
+      unhoistableHeaders: new Set(['x-amz-checksum-sha256']),
+    });
+  }
+  async function presignGet(key) {
+    const { client, getSignedUrl, GetObjectCommand } = sdk();
+    return getSignedUrl(client, new GetObjectCommand({ Bucket: cfg.bucket, Key: key }), { expiresIn: cfg.getTtl });
+  }
+
+  // ---- quota / alerts -------------------------------------------------------
+  // Usage = bytes of every live reservation: ready objects (verified size) + un-expired pending sessions.
+  async function sweepExpired() {
+    let rows = [];
+    try {
+      const r = await pool.query(
+        `UPDATE b2_media SET state='failed', error_code='upload_expired', failed_at=now(), updated_at=now()
+          WHERE state='pending' AND upload_expires_at < now() RETURNING id, object_key`);
+      rows = r.rows;
+    } catch (e) { logEvent('warn', 'b2_sweep_failed', { message: String((e && e.message) || e).slice(0, 120) }); return 0; }
+    // An upload that landed after its session expired must not linger in the bucket.
+    for (const r of rows) { try { await deleteObject(r.object_key); } catch (e) { /* best effort */ } }
+    return rows.length;
+  }
+  async function usage() {
+    const { rows } = await pool.query(
+      `SELECT coalesce(sum(CASE WHEN state='ready' THEN coalesce(verified_size, expected_size) ELSE expected_size END),0)::bigint AS used,
+              coalesce(sum(CASE WHEN state='pending' THEN expected_size ELSE 0 END),0)::bigint AS pending,
+              coalesce(sum(CASE WHEN state='ready' THEN coalesce(verified_size, expected_size) ELSE 0 END),0)::bigint AS ready,
+              count(*) FILTER (WHERE state='pending')::int AS pending_count,
+              count(*) FILTER (WHERE state='ready')::int AS ready_count
+         FROM b2_media WHERE state IN ('pending','ready')`);
+    const u = rows[0] || {};
+    return { used: Number(u.used || 0), pending: Number(u.pending || 0), ready: Number(u.ready || 0), pendingCount: Number(u.pending_count || 0), readyCount: Number(u.ready_count || 0) };
+  }
+  // One durable alert row per threshold (5GB, 7GB) + a structured log line; nothing secret is logged.
+  async function recordQuotaAlerts(usedAfter) {
+    const thresholds = [
+      { bytes: cfg.alert1Bytes, gb: cfg.alert1Bytes / GB },
+      { bytes: cfg.alert2Bytes, gb: cfg.alert2Bytes / GB },
+    ];
+    for (const t of thresholds) {
+      if (usedAfter < t.bytes) continue;
+      try {
+        const r = await pool.query(
+          `INSERT INTO b2_quota_events(threshold_bytes, threshold_label, used_bytes) VALUES($1,$2,$3)
+           ON CONFLICT(threshold_bytes) DO NOTHING RETURNING id`,
+          [t.bytes, (t.gb >= 1 ? String(Number(t.gb.toFixed(2))) : String(t.gb)) + 'GB', usedAfter]);
+        if (r.rowCount) logEvent('warn', 'b2_quota_alert', { threshold_gb: Number(t.gb.toFixed(3)), used_bytes: usedAfter, hard_limit_bytes: cfg.hardLimitBytes });
+      } catch (e) { logEvent('warn', 'b2_quota_alert_failed', { message: String((e && e.message) || e).slice(0, 120) }); }
+    }
+  }
+
+  function publicRow(r) {
+    return {
+      id: Number(r.id), state: r.state, content_type: r.content_type, visibility: r.visibility,
+      expected_size: Number(r.expected_size), expected_sha256: r.expected_sha256,
+      verified_size: r.verified_size == null ? null : Number(r.verified_size),
+      verified_sha256: r.verified_sha256 || null, verified_type: r.verified_type || null,
+      error_code: r.error_code || null,
+      created_at: r.created_at, upload_expires_at: r.upload_expires_at || null,
+      ready_at: r.ready_at || null, failed_at: r.failed_at || null, deleted_at: r.deleted_at || null,
+    };
+  }
+
+  async function failPending(row, code, { cleanObject = false } = {}) {
+    if (cleanObject) { try { await deleteObject(row.object_key); } catch (e) { /* best effort */ } }
+    const r = await pool.query(
+      `UPDATE b2_media SET state='failed', error_code=$2, failed_at=now(), updated_at=now()
+        WHERE id=$1 AND state='pending' RETURNING *`, [row.id, code]);
+    return r.rows[0] || null;
+  }
+
+  // ---- router ---------------------------------------------------------------
+  const router = express.Router();
+  const ah = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+  const noStore = (req, res, next) => { res.set('Cache-Control', 'no-store'); res.set('Pragma', 'no-cache'); next(); };
+
+  // Status stays reachable when the flag is on but credentials are not set yet (reports configured:false).
+  router.get('/status', noStore, auth, ah(async (req, res) => {
+    if (!configured) return res.json({ enabled: true, configured: false, bucket: null });
+    await sweepExpired();
+    const u = await usage();
+    const mine = await pool.query(
+      `SELECT count(*) FILTER (WHERE state='pending')::int AS pending, count(*) FILTER (WHERE state='ready')::int AS ready,
+              count(*) FILTER (WHERE state='failed')::int AS failed, count(*) FILTER (WHERE state='deleted')::int AS deleted
+         FROM b2_media WHERE user_id=$1`, [req.user.id]);
+    const ev = await pool.query('SELECT threshold_label, used_bytes, created_at FROM b2_quota_events ORDER BY id ASC');
+    return res.json({
+      enabled: true, configured: true, bucket: cfg.bucket, region: cfg.region,
+      limits: {
+        alert_1_bytes: cfg.alert1Bytes, alert_2_bytes: cfg.alert2Bytes, hard_limit_bytes: cfg.hardLimitBytes,
+        max_upload_bytes: cfg.maxUploadBytes, put_ttl_seconds: cfg.putTtl, get_ttl_seconds: cfg.getTtl,
+      },
+      usage: { used_bytes: u.used, pending_bytes: u.pending, ready_bytes: u.ready, pending_count: u.pendingCount, ready_count: u.readyCount },
+      my_media: mine.rows[0],
+      quota_events: ev.rows.map(r => ({ threshold: r.threshold_label, used_bytes: Number(r.used_bytes), created_at: r.created_at })),
+      allowed_origins: cfg.allowedOrigins,
+    });
+  }));
+
+  // Flag on but B2 credentials/bucket missing: fail closed without touching legacy media.
+  router.use(noStore, (req, res, next) => {
+    if (!configured) return res.status(503).json({ error: 'b2_not_configured' });
+    next();
+  });
+
+  // 1) Init upload: validate, reserve quota, return presigned PUT.
+  router.post('/media', auth, writeLimiter, ah(async (req, res) => {
+    const b = req.body || {};
+    const contentType = String(b.content_type || '').trim().toLowerCase();
+    if (!EXT_BY_MIME[contentType]) return res.status(400).json({ error: 'unsupported_content_type' });
+    const size = Number(b.size);
+    if (!Number.isInteger(size) || size <= 0) return res.status(400).json({ error: 'invalid_size' });
+    if (size > cfg.maxUploadBytes) return res.status(413).json({ error: 'file_too_large', max_bytes: cfg.maxUploadBytes });
+    const sha256 = String(b.sha256 || '').trim().toLowerCase();
+    if (!SHA256_RE.test(sha256)) return res.status(400).json({ error: 'invalid_sha256' });
+    const visibility = b.visibility === 'public' ? 'public' : 'private';
+    const originalName = typeof b.filename === 'string'
+      ? b.filename.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) || null : null;
+
+    await sweepExpired();
+    const u = await usage();
+    if (u.used + size > cfg.hardLimitBytes) {
+      return res.status(507).json({ error: 'storage_quota_exceeded', used_bytes: u.used, requested_bytes: size, limit_bytes: cfg.hardLimitBytes });
+    }
+    // Object keys are generated here; the client filename is never used in a bucket path.
+    const key = 'b2/' + req.user.id + '/' + crypto.randomBytes(16).toString('hex') + '.' + EXT_BY_MIME[contentType];
+    const ins = await pool.query(
+      `INSERT INTO b2_media(user_id, object_key, original_name, content_type, expected_size, expected_sha256, state, visibility, upload_expires_at)
+       VALUES($1,$2,$3,$4,$5,$6,'pending',$7, now() + ($8 * interval '1 second'))
+       RETURNING id, upload_expires_at`,
+      [req.user.id, key, originalName, contentType, size, sha256, visibility, cfg.sessionTtl]);
+
+    // Alerts are recorded against the new reserved total, even if the upload never finalizes.
+    await recordQuotaAlerts(u.used + size);
+
+    let url;
+    try { url = await presignPut(key, contentType, sha256); }
+    catch (e) {
+      await pool.query("UPDATE b2_media SET state='failed', error_code='presign_failed', failed_at=now(), updated_at=now() WHERE id=$1 AND state='pending'", [ins.rows[0].id]);
+      logEvent('error', 'b2_presign_failed', { media_id: Number(ins.rows[0].id) });
+      return res.status(502).json({ error: 'b2_unavailable' });
+    }
+    return res.status(201).json({
+      id: Number(ins.rows[0].id), state: 'pending', bucket: cfg.bucket, object_key: key,
+      upload_expires_at: ins.rows[0].upload_expires_at,
+      upload: {
+        method: 'PUT', url, expires_in: cfg.putTtl,
+        headers: { 'Content-Type': contentType, 'x-amz-checksum-sha256': Buffer.from(sha256, 'hex').toString('base64') },
+      },
+    });
+  }));
+
+  // 3) Finalize: HEAD + verify size / type / SHA-256 before the object becomes `ready`.
+  router.post('/media/:id/finalize', auth, writeLimiter, ah(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(404).json({ error: 'not_found' });
+    const { rows } = await pool.query('SELECT * FROM b2_media WHERE id=$1', [id]);
+    const row = rows[0];
+    if (!row || Number(row.user_id) !== Number(req.user.id)) return res.status(404).json({ error: 'not_found' });
+    if (row.state === 'ready') return res.json(publicRow(row));
+    if (row.state === 'deleted') return res.status(410).json({ error: 'deleted', state: 'deleted' });
+    if (row.state === 'failed') return res.status(409).json({ error: 'invalid_state', state: 'failed', reason: row.error_code });
+    if (row.state !== 'pending') return res.status(409).json({ error: 'invalid_state', state: row.state });
+
+    if (new Date(row.upload_expires_at).getTime() <= Date.now()) {
+      await failPending(row, 'upload_expired', { cleanObject: true });
+      return res.status(410).json({ error: 'upload_expired', state: 'failed' });
+    }
+    let head;
+    try { head = await headObject(row.object_key); }
+    catch (e) { logEvent('warn', 'b2_head_failed', { media_id: id }); return res.status(502).json({ error: 'b2_unavailable' }); }
+    if (!head) { await failPending(row, 'upload_missing'); return res.status(409).json({ error: 'upload_missing', state: 'failed' }); }
+
+    if (head.size !== Number(row.expected_size)) {
+      await failPending(row, 'size_mismatch', { cleanObject: true });
+      return res.status(422).json({ error: 'size_mismatch', state: 'failed', expected_size: Number(row.expected_size), actual_size: head.size });
+    }
+    if (head.contentType !== row.content_type) {
+      await failPending(row, 'type_mismatch', { cleanObject: true });
+      return res.status(422).json({ error: 'type_mismatch', state: 'failed', expected_type: row.content_type, actual_type: head.contentType || null });
+    }
+    let shaOk = false;
+    if (head.sha256) {
+      const hex = Buffer.from(String(head.sha256), 'base64').toString('hex');
+      shaOk = SHA256_RE.test(hex) && hex === row.expected_sha256;
+    } else {
+      // B2 may not return a whole-object SHA-256 on HEAD: stream-hash the stored object server-side.
+      try { shaOk = (await hashObject(row.object_key)) === row.expected_sha256; }
+      catch (e) { logEvent('warn', 'b2_hash_failed', { media_id: id }); return res.status(502).json({ error: 'b2_unavailable' }); }
+    }
+    if (!shaOk) {
+      await failPending(row, 'sha256_mismatch', { cleanObject: true });
+      return res.status(422).json({ error: 'sha256_mismatch', state: 'failed' });
+    }
+    const upd = await pool.query(
+      `UPDATE b2_media SET state='ready', verified_size=$2, verified_sha256=$3, verified_type=$4,
+              ready_at=now(), error_code=NULL, updated_at=now()
+        WHERE id=$1 AND state='pending' RETURNING *`,
+      [id, head.size, row.expected_sha256, head.contentType]);
+    if (!upd.rows[0]) return res.status(409).json({ error: 'invalid_state' });
+    logEvent('info', 'b2_media_ready', { media_id: id, size: head.size, content_type: head.contentType });
+    return res.json(publicRow(upd.rows[0]));
+  }));
+
+  // 4) Playback: HEAD liveness check, then redirect to a short-lived presigned GET.
+  router.get('/media/:id', auth, ah(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(404).json({ error: 'not_found' });
+    const { rows } = await pool.query('SELECT * FROM b2_media WHERE id=$1', [id]);
+    const row = rows[0];
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const owner = Number(row.user_id) === Number(req.user.id);
+    if (!owner && !(row.state === 'ready' && row.visibility === 'public')) return res.status(404).json({ error: 'not_found' });
+    if (row.state === 'deleted') return res.status(410).json({ error: 'deleted', state: 'deleted' });
+    if (row.state !== 'ready') return res.status(409).json({ error: 'not_ready', state: row.state });
+
+    let head;
+    try { head = await headObject(row.object_key); }
+    catch (e) { logEvent('warn', 'b2_head_failed', { media_id: id }); return res.status(502).json({ error: 'b2_unavailable' }); }
+    if (!head) {
+      // Object vanished from the bucket: never sign a read, and release its quota reservation.
+      await pool.query("UPDATE b2_media SET state='failed', error_code='object_missing', failed_at=now(), updated_at=now() WHERE id=$1 AND state='ready'", [id]);
+      return res.status(404).json({ error: 'object_missing' });
+    }
+    const expectedSize = Number(row.verified_size == null ? row.expected_size : row.verified_size);
+    if (head.size !== expectedSize || head.contentType !== (row.verified_type || row.content_type)) {
+      await pool.query("UPDATE b2_media SET state='failed', error_code='object_changed', failed_at=now(), updated_at=now() WHERE id=$1 AND state='ready'", [id]);
+      return res.status(409).json({ error: 'object_changed' });
+    }
+    let url;
+    try { url = await presignGet(row.object_key); }
+    catch (e) { logEvent('error', 'b2_presign_get_failed', { media_id: id }); return res.status(502).json({ error: 'b2_unavailable' }); }
+    const wantsJson = req.query.redirect === '0' || /application\/json/.test(String(req.headers.accept || ''));
+    if (wantsJson) return res.json({ id, state: 'ready', method: 'GET', url, expires_in: cfg.getTtl, content_type: row.content_type, size: expectedSize, range_supported: true });
+    res.set('Cache-Control', 'no-store');
+    return res.redirect(302, url);
+  }));
+
+  // 5) Delete: real DeleteObject + HEAD confirmation, then state=deleted (idempotent).
+  router.delete('/media/:id', auth, writeLimiter, ah(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) return res.status(404).json({ error: 'not_found' });
+    const { rows } = await pool.query('SELECT * FROM b2_media WHERE id=$1', [id]);
+    const row = rows[0];
+    if (!row || Number(row.user_id) !== Number(req.user.id)) return res.status(404).json({ error: 'not_found' });
+    if (row.state === 'deleted') return res.json({ deleted: true, id, state: 'deleted', deleted_at: row.deleted_at });
+
+    try { await deleteObject(row.object_key); }
+    catch (e) {
+      if (!isNotFound(e) && !isOk(e)) {
+        logEvent('warn', 'b2_delete_failed', { media_id: id });
+        return res.status(502).json({ error: 'b2_unavailable' });
+      }
+    }
+    let still = null;
+    try { still = await headObject(row.object_key); }
+    catch (e) { logEvent('warn', 'b2_delete_verify_failed', { media_id: id }); return res.status(502).json({ error: 'b2_unavailable' }); }
+    if (still) return res.status(502).json({ error: 'delete_unverified' });
+
+    const upd = await pool.query(
+      `UPDATE b2_media SET state='deleted', error_code=NULL, deleted_at=now(), updated_at=now()
+        WHERE id=$1 RETURNING *`, [id]);
+    logEvent('info', 'b2_media_deleted', { media_id: id });
+    return res.json({ deleted: true, id, state: 'deleted', deleted_at: upd.rows[0].deleted_at });
+  }));
+
+  // Unsupported methods under /api/b2 fall through to the app's JSON 404.
+  return {
+    enabled: true, configured, router, config: cfg, states: STATES,
+    sweepExpired, usage, // exposed for tests/ops scripts; no secrets
+  };
+}
+
+module.exports = { createB2, flag };

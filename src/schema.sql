@@ -658,3 +658,38 @@ CREATE TABLE IF NOT EXISTS translation_cache(
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_used_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS idx_translation_cache_used ON translation_cache(last_used_at);
+
+-- ============================================================================
+-- Backblaze B2 direct media (Staging only; enabled by B2_STORAGE_ENABLED, default OFF).
+-- Additive and independent from media_files: legacy media rows are never touched or migrated.
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS b2_media(
+  id BIGSERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  object_key TEXT NOT NULL UNIQUE,
+  original_name TEXT,
+  content_type TEXT NOT NULL,
+  expected_size BIGINT NOT NULL CHECK (expected_size > 0),
+  expected_sha256 TEXT NOT NULL,
+  verified_size BIGINT,
+  verified_sha256 TEXT,
+  verified_type TEXT,
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','ready','failed','deleted')),
+  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','public')),
+  error_code TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  upload_expires_at TIMESTAMPTZ NOT NULL,
+  ready_at TIMESTAMPTZ,
+  failed_at TIMESTAMPTZ,
+  deleted_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_b2_media_user ON b2_media(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_b2_media_state ON b2_media(state);
+CREATE INDEX IF NOT EXISTS idx_b2_media_pending_expiry ON b2_media(upload_expires_at) WHERE state='pending';
+
+CREATE TABLE IF NOT EXISTS b2_quota_events(
+  id BIGSERIAL PRIMARY KEY,
+  threshold_bytes BIGINT NOT NULL UNIQUE,
+  threshold_label TEXT NOT NULL,
+  used_bytes BIGINT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());

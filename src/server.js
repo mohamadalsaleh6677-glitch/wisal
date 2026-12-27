@@ -20,6 +20,7 @@ const { createChatPrefs } = require('./chat-prefs');
 const { createImportHub } = require('./import-hub');
 const { createRealtime } = require('./realtime');
 const mediaAccess = require('./media-access');
+const { createB2 } = require('./b2');
 const { logEvent, safeError, createLogger } = require('./logging');
 const { createChatV2 } = require('./chat-v2');
 const { createSocialExtras, parseStoryAudience, saveStoryAudience } = require('./social-extras');
@@ -1723,6 +1724,12 @@ ${image ? `<img src="${esc(image)}" alt="" style="display:block;width:100%;borde
     },
   }));
 
+  // ---- Backblaze B2 direct media (Staging rollout; dark unless B2_STORAGE_ENABLED=true) ----
+  // Mounted in front of the JSON 404 only when the flag is on. When it is off, /api/b2/* does not exist
+  // and /media/:file + media_files keep working exactly as before (safe rollback).
+  const b2 = createB2({ pool, env, auth, writeLimiter, logEvent });
+  if (b2.enabled) app.use('/api/b2', b2.router);
+
   // ---- 404 ----
   app.use((req, res) => {
     if (req.path.startsWith('/api/') || req.path.startsWith('/media/')) return res.status(404).json({ error: 'not_found' });
@@ -1776,7 +1783,7 @@ ${image ? `<img src="${esc(image)}" alt="" style="display:block;width:100%;borde
     return done;
   };
 
-  return { app, pool, storage, realtime, coordination, version: APP_VERSION, runRetention };
+  return { app, pool, storage, realtime, coordination, version: APP_VERSION, runRetention, b2 };
 }
 
 async function main() {
