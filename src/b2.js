@@ -33,12 +33,20 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
   const alert1Gb = posNum(env.B2_QUOTA_ALERT_1_GB, 5);
   const alert2Gb = Math.max(alert1Gb, posNum(env.B2_QUOTA_ALERT_2_GB, 7));
   const hardGb = Math.max(alert2Gb, posNum(env.B2_QUOTA_HARD_LIMIT_GB, 8));
+  // B2 key IDs and application keys are alphanumeric only. Pasted values sometimes carry
+  // quotes, line breaks or invisible zero-width characters that B2 rejects as InvalidAccessKeyId.
+  const cleanCred = v => String(v == null ? '' : v).replace(/[\s\u200B-\u200D\u2060\uFEFF"'`]/g, '');
+  const rawKeyId = String(env.B2_KEY_ID || '');
+  const rawAppKey = String(env.B2_APP_KEY || '');
+  const keyId = cleanCred(rawKeyId);
+  const appKey = cleanCred(rawAppKey);
   const cfg = {
     bucket: String(env.B2_BUCKET || '').trim(),
     region: String(env.B2_REGION || 'us-east-005').trim(),
     endpoint: String(env.B2_ENDPOINT || 'https://s3.us-east-005.backblazeb2.com').trim(),
-    keyId: String(env.B2_KEY_ID || '').trim(),
-    appKey: String(env.B2_APP_KEY || '').trim(),
+    keyId,
+    appKey,
+    credentialsNormalized: keyId !== rawKeyId || appKey !== rawAppKey,
     forcePathStyle: flag(env.B2_FORCE_PATH_STYLE),
     putTtl: Math.max(1, Math.floor(posNum(env.B2_PRESIGN_PUT_TTL_SECONDS, 300))),
     getTtl: Math.max(1, Math.floor(posNum(env.B2_PRESIGN_GET_TTL_SECONDS, 120))),
@@ -74,6 +82,30 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
   const httpStatus = e => (e && e.$metadata && e.$metadata.httpStatusCode) || 0;
   const isNotFound = e => httpStatus(e) === 404 || (e && (e.name === 'NotFound' || e.name === 'NoSuchKey'));
   const isOk = e => { const s = httpStatus(e); return s >= 200 && s < 300; };
+  // Safe, non-secret description of a credential value: shape only, never any characters.
+  const credShape = v => ({
+    length: v.length,
+    charset_ok: /^[A-Za-z0-9]+$/.test(v),
+    kind: /^005/.test(v) ? 'bucket_restricted_005' : (/^004/.test(v) ? 'account_004' : 'other'),
+  });
+  const safeErrorCode = e => String((e && (e.Code || e.name || e.code)) || 'Unknown')
+    .replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'Unknown';
+  // Read-only auth probe: HEAD on a key that we never create. A 404/200 means B2 accepted
+  // the key ID + signature and reached the bucket; 403 InvalidAccessKeyId means B2 rejected the key ID.
+  async function probeAuth() {
+    const { client, HeadObjectCommand } = sdk();
+    const opts = {};
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') opts.abortSignal = AbortSignal.timeout(8000);
+    try {
+      await client.send(new HeadObjectCommand({ Bucket: cfg.bucket, Key: 'b2/.diagnostics-probe' }), opts);
+      return { ok: true, http_status: 200, code: 'OK' };
+    } catch (e) {
+      const st = httpStatus(e);
+      const code = safeErrorCode(e);
+      if (st === 404 || code === 'NotFound' || code === 'NoSuchKey') return { ok: true, http_status: st || 404, code: 'OK' };
+      return { ok: false, http_status: st, code };
+    }
+  }
 
   async function headObject(key) {
     const { client, HeadObjectCommand } = sdk();
@@ -200,6 +232,23 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
       my_media: mine.rows[0],
       quota_events: ev.rows.map(r => ({ threshold: r.threshold_label, used_bytes: Number(r.used_bytes), created_at: r.created_at })),
       allowed_origins: cfg.allowedOrigins,
+    });
+  }));
+
+  // Safe diagnostics: shape of the stored credentials + a live auth probe. Never returns key values.
+  router.get('/diag', noStore, auth, ah(async (req, res) => {
+    if (!configured) return res.json({ enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null });
+    const probe = await probeAuth();
+    return res.json({
+      enabled: true, configured: true, bucket: cfg.bucket, region: cfg.region, endpoint: cfg.endpoint,
+      force_path_style: cfg.forcePathStyle,
+      credentials: {
+        normalized: cfg.credentialsNormalized,
+        key_id: credShape(cfg.keyId),
+        app_key: credShape(cfg.appKey),
+        key_id_equals_app_key: cfg.keyId === cfg.appKey,
+      },
+      probe,
     });
   }));
 
