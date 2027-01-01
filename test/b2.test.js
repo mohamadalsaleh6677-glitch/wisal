@@ -72,6 +72,15 @@ function startStub() {
       const u = new URL(req.url, 'http://stub');
       const rec = { method: req.method, path: u.pathname, query: u.search, range: req.headers.range || null, ct: req.headers['content-type'] || null, rejected: null };
       requests.push(rec);
+      // ListObjectsV2 (used by /api/b2/diag auth probe): GET on the bucket without touching objects.
+      if (req.method === 'GET' && (u.pathname === '/' + BUCKET || u.pathname === '/' + BUCKET + '/') && u.searchParams.get('list-type') === '2') {
+        const authz = String(req.headers.authorization || '');
+        if (!/^AWS4-HMAC-SHA256 /.test(authz)) { res.writeHead(403, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>AccessDenied</Code></Error>'); }
+        const km = /Credential=([^/]+)\//.exec(authz);
+        if (km && km[1].startsWith('bad')) { res.writeHead(403, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>InvalidAccessKeyId</Code><Message>The Access Key Id you provided does not exist in our records.</Message></Error>'); }
+        res.writeHead(200, { 'Content-Type': 'application/xml' });
+        return res.end('<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>' + BUCKET + '</Name><KeyCount>0</KeyCount><MaxKeys>0</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>');
+      }
       const m = /^\/([^/]+)\/(.+)$/.exec(u.pathname);
       if (!m || m[1] !== BUCKET) { res.writeHead(404, { 'Content-Type': 'application/xml' }); return res.end('<Error><Code>NoSuchBucket</Code></Error>'); }
       const k = m[1] + '/' + m[2];
@@ -264,6 +273,7 @@ test('3) auth, validation and happy path: pending -> direct PUT -> finalize read
   assert.equal(diag.data.credentials.key_id_equals_app_key, false);
   assert.equal(diag.data.probe.ok, true, JSON.stringify(diag.data.probe));
   assert.equal(diag.data.probe.code, 'OK');
+  assert.equal(diag.data.probe.hint, 'ok');
   const diagText = JSON.stringify(diag.data);
   assert.ok(!diagText.includes(KEY_ID) && !diagText.includes(APP_KEY), 'diagnostics must not contain credential values');
   // --- validation ---
@@ -553,5 +563,24 @@ test('10) pasted credentials with quotes / zero-width chars are normalized; diag
     // normalized credentials sign correctly end-to-end against the stub
     const up = await uploadReady(c.base, u.token);
     assert.equal(up.fin.data.state, 'ready');
+  } finally { await closeCtx(c); }
+});
+
+test('11) diag surfaces the real B2 error code via GET probe for a well-formed unknown key ID', async () => {
+  const c = await makeCtx({ B2_STORAGE_ENABLED: 'true', B2_KEY_ID: 'badkeyid123', B2_APP_KEY: APP_KEY + '-' });
+  try {
+    await resetDb(c.ctx.pool);
+    const u = await reg(c.base, 'probe_user');
+    const dg = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg.status, 200, JSON.stringify(dg.data));
+    assert.equal(dg.data.credentials.key_id.charset_ok, true);
+    assert.equal(dg.data.credentials.app_key.charset_ok, false);
+    assert.equal(dg.data.credentials.app_key.other_chars, 1);
+    assert.equal(dg.data.probe.ok, false);
+    assert.equal(dg.data.probe.http_status, 403);
+    assert.equal(dg.data.probe.code, 'InvalidAccessKeyId');
+    assert.equal(dg.data.probe.hint, 'key_id_not_known_to_b2');
+    const t = JSON.stringify(dg.data);
+    assert.ok(!t.includes('badkeyid123') && !t.includes(APP_KEY), 'no credential values in diag');
   } finally { await closeCtx(c); }
 });
