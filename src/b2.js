@@ -86,24 +86,34 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
   const credShape = v => ({
     length: v.length,
     charset_ok: /^[A-Za-z0-9]+$/.test(v),
+    other_chars: (v.match(/[^A-Za-z0-9]/g) || []).length,
     kind: /^005/.test(v) ? 'bucket_restricted_005' : (/^004/.test(v) ? 'account_004' : 'other'),
   });
   const safeErrorCode = e => String((e && (e.Code || e.name || e.code)) || 'Unknown')
     .replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'Unknown';
-  // Read-only auth probe: HEAD on a key that we never create. A 404/200 means B2 accepted
-  // the key ID + signature and reached the bucket; 403 InvalidAccessKeyId means B2 rejected the key ID.
+  const probeHint = code => ({
+    OK: 'ok',
+    InvalidAccessKeyId: 'key_id_not_known_to_b2',
+    SignatureDoesNotMatch: 'app_key_does_not_match_key_id',
+    AccessDenied: 'credentials_accepted_but_access_denied',
+    NoSuchBucket: 'bucket_not_found_check_bucket_and_endpoint',
+    AuthorizationHeaderMalformed: 'check_region_and_endpoint',
+    PermanentRedirect: 'check_region_and_endpoint',
+  }[code] || 'unparsed_or_other_error');
+  // Read-only auth probe using GET (ListObjectsV2, max-keys 0) so B2 returns a parseable XML error
+  // body. Unlike HEAD, the error Code is then visible: InvalidAccessKeyId vs SignatureDoesNotMatch
+  // vs AccessDenied vs NoSuchBucket. Nothing is created, modified or deleted.
   async function probeAuth() {
-    const { client, HeadObjectCommand } = sdk();
+    const { client, ListObjectsV2Command } = sdk();
     const opts = {};
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') opts.abortSignal = AbortSignal.timeout(8000);
     try {
-      await client.send(new HeadObjectCommand({ Bucket: cfg.bucket, Key: 'b2/.diagnostics-probe' }), opts);
-      return { ok: true, http_status: 200, code: 'OK' };
+      await client.send(new ListObjectsV2Command({ Bucket: cfg.bucket, MaxKeys: 0 }), opts);
+      return { ok: true, http_status: 200, code: 'OK', hint: 'ok' };
     } catch (e) {
       const st = httpStatus(e);
       const code = safeErrorCode(e);
-      if (st === 404 || code === 'NotFound' || code === 'NoSuchKey') return { ok: true, http_status: st || 404, code: 'OK' };
-      return { ok: false, http_status: st, code };
+      return { ok: false, http_status: st, code, hint: probeHint(code) };
     }
   }
 
