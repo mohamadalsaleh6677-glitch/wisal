@@ -23,8 +23,8 @@ const sha256hex = b => crypto.createHash('sha256').update(b).digest('hex');
 const b64 = buf => Buffer.from(buf).toString('base64');
 
 // ---- stub bucket credentials (fake, test-only) ----
-const KEY_ID = 'test-key-id';
-const APP_KEY = 'test-app-secret';
+const KEY_ID = 'testkeyid123';
+const APP_KEY = 'testappsecret123';
 const BUCKET = 'socia-staging-b2-test';
 const REGION = 'us-east-005';
 const STUB = { checksumOnHead: false };
@@ -248,7 +248,24 @@ test('3) auth, validation and happy path: pending -> direct PUT -> finalize read
 
   // --- unauthorized / unauthenticated ---
   assert.equal((await R(main.base, 'GET', '/api/b2/status')).status, 401);
+  assert.equal((await R(main.base, 'GET', '/api/b2/diag')).status, 401);
   assert.equal((await R(main.base, 'POST', '/api/b2/media', { json: initBody() })).status, 401);
+  // --- safe diagnostics: credential shape + live read-only auth probe, no values exposed ---
+  const diag = await R(main.base, 'GET', '/api/b2/diag', { token: owner.token });
+  assert.equal(diag.status, 200, JSON.stringify(diag.data));
+  assert.equal(diag.data.configured, true);
+  assert.equal(diag.data.bucket, BUCKET);
+  assert.equal(diag.data.region, REGION);
+  assert.equal(diag.data.credentials.normalized, false);
+  assert.equal(diag.data.credentials.key_id.length, KEY_ID.length);
+  assert.equal(diag.data.credentials.key_id.charset_ok, true);
+  assert.equal(diag.data.credentials.app_key.length, APP_KEY.length);
+  assert.equal(diag.data.credentials.app_key.charset_ok, true);
+  assert.equal(diag.data.credentials.key_id_equals_app_key, false);
+  assert.equal(diag.data.probe.ok, true, JSON.stringify(diag.data.probe));
+  assert.equal(diag.data.probe.code, 'OK');
+  const diagText = JSON.stringify(diag.data);
+  assert.ok(!diagText.includes(KEY_ID) && !diagText.includes(APP_KEY), 'diagnostics must not contain credential values');
   // --- validation ---
   assert.equal((await initUpload(main.base, owner.token, { content_type: 'application/x-msdownload' })).status, 400);
   assert.equal((await initUpload(main.base, owner.token, { sha256: 'abc' })).status, 400);
@@ -512,4 +529,29 @@ test('9) flag closure semantics: createB2 is dark unless explicitly enabled, sta
   const stg = createB2({ pool: {}, env: { B2_STORAGE_ENABLED: 'true' }, auth() {}, writeLimiter() {} });
   assert.equal(stg.config.region, 'us-east-005');
   assert.equal(stg.config.endpoint, 'https://s3.us-east-005.backblazeb2.com');
+});
+
+test('10) pasted credentials with quotes / zero-width chars are normalized; diag stays value-free', async () => {
+  const c = await makeCtx({
+    B2_STORAGE_ENABLED: 'true',
+    B2_KEY_ID: '  "' + KEY_ID + '"\u200b\n',
+    B2_APP_KEY: '\uFEFF' + APP_KEY + '"\n',
+  });
+  try {
+    await resetDb(c.ctx.pool);
+    const u = await reg(c.base, 'norm_user');
+    const dg = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg.status, 200, JSON.stringify(dg.data));
+    assert.equal(dg.data.credentials.normalized, true);
+    assert.equal(dg.data.credentials.key_id.length, KEY_ID.length);
+    assert.equal(dg.data.credentials.key_id.charset_ok, true);
+    assert.equal(dg.data.credentials.app_key.length, APP_KEY.length);
+    assert.equal(dg.data.credentials.app_key.charset_ok, true);
+    assert.equal(dg.data.probe.ok, true, JSON.stringify(dg.data.probe));
+    const dgText = JSON.stringify(dg.data);
+    assert.ok(!dgText.includes(KEY_ID) && !dgText.includes(APP_KEY), 'normalized values must never be returned');
+    // normalized credentials sign correctly end-to-end against the stub
+    const up = await uploadReady(c.base, u.token);
+    assert.equal(up.fin.data.state, 'ready');
+  } finally { await closeCtx(c); }
 });
