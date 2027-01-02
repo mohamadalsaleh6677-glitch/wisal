@@ -599,6 +599,26 @@ function createB2({ pool, env = process.env, auth, adminAuth, writeLimiter, logE
     return res.json({ ok: true, source: 'env', configured });
   }));
 
+  // Owner-only status for the admin panel form: same safe view as diag, reachable with an
+  // admin session token (no regular user token needed). Never returns key values.
+  router.get('/credentials', noStore, (req, res, next) => {
+    if (typeof adminAuth !== 'function') return res.status(503).json({ error: 'admin_auth_unavailable' });
+    return adminAuth(req, res, next);
+  }, ah(async (req, res) => {
+    if (!req.admin || req.admin.role !== 'owner') return res.status(403).json({ error: 'owner_only' });
+    await loadStoredCreds();
+    if (!configured) {
+      return res.json({ ok: true, enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null, native_probe: null, service: serviceInfo() });
+    }
+    await repairOnce();
+    const [probe, native_probe] = await Promise.all([probeAuth(), probeNative()]);
+    return res.json({
+      ok: true, enabled: true, configured: true, bucket: cfg.bucket, region: cfg.region,
+      endpoint: cfg.endpoint, force_path_style: cfg.forcePathStyle,
+      service: serviceInfo(), credentials: safeCreds(), probe, native_probe,
+    });
+  }));
+
   // Flag on but B2 credentials/bucket missing: fail closed without touching legacy media.
   router.use(noStore, ah(async (req, res, next) => {
     await loadStoredCreds();
