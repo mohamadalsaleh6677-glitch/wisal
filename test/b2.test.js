@@ -285,9 +285,14 @@ test('3) auth, validation and happy path: pending -> direct PUT -> finalize read
   assert.equal(diag.data.region, REGION);
   assert.equal(diag.data.credentials.normalized, false);
   assert.equal(diag.data.credentials.repaired, false);
+  assert.equal(diag.data.credentials.source, 'env');
   assert.equal(diag.data.credentials.cleaned.key_id.removed_total, 0);
   assert.equal(diag.data.credentials.cleaned.app_key.removed_total, 0);
   assert.equal(diag.data.native_probe.repair.applied, false);
+  assert.equal(diag.data.credentials.key_id.lowercase_only, true);
+  assert.equal(diag.data.credentials.key_id.pattern_ok, false);
+  assert.equal(diag.data.credentials.app_key.kind, 'other');
+  assert.equal(diag.data.credentials.app_key.pattern_ok, false);
   assert.equal(diag.data.credentials.key_id.length, KEY_ID.length);
   assert.equal(diag.data.credentials.key_id.charset_ok, true);
   assert.equal(diag.data.credentials.app_key.length, APP_KEY.length);
@@ -703,5 +708,101 @@ test('14) diag reveals only position/type for a visible non-alphanumeric charact
     const dgText = JSON.stringify(dg.data);
     assert.ok(!dgText.includes('!'), 'stray character value must not be echoed');
     assert.ok(!dgText.includes(APP_KEY), 'credential value must not be echoed');
+  } finally { await closeCtx(c); }
+});
+
+test('15) owner-only credential activation: live B2 check, encrypted DB storage, used for signing, delete reverts to env', async () => {
+  const c = await makeCtx({
+    B2_STORAGE_ENABLED: 'true', B2_KEY_ID: 'badkeyid123', B2_APP_KEY: 'wrongsecret123',
+    ADMIN_OWNER_USERNAME: 'owneradmin', ADMIN_OWNER_PASSWORD: 'OwnerAdminPass-2026!',
+  });
+  try {
+    await resetDb(c.ctx.pool);
+    await c.ctx.pool.query('DROP TABLE IF EXISTS b2_credentials');
+    const u = await reg(c.base, 'cred_user');
+    const login = await R(c.base, 'POST', '/api/admin/auth/login', { json: { username: 'owneradmin', password: 'OwnerAdminPass-2026!' } });
+    assert.equal(login.status, 200, JSON.stringify(login.data));
+    const adminToken = login.data.token;
+    assert.ok(adminToken);
+
+    // Before activation: env pair is invalid for the stub.
+    const dg0 = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg0.data.credentials.source, 'env');
+    assert.equal(dg0.data.probe.code, 'InvalidAccessKeyId');
+    assert.equal(dg0.data.native_probe.ok, false);
+
+    // Normal user token cannot activate.
+    const noAuth = await R(c.base, 'POST', '/api/b2/credentials', { token: u.token, json: { key_id: KEY_ID, app_key: APP_KEY } });
+    assert.equal(noAuth.status, 401);
+
+    // Invalid pair is rejected live and nothing is stored.
+    const bad = await R(c.base, 'POST', '/api/b2/credentials', { token: adminToken, json: { key_id: 'badkeyid123', app_key: 'wrongsecret123' } });
+    assert.equal(bad.status, 400, JSON.stringify(bad.data));
+    assert.equal(bad.data.error, 'b2_rejected');
+    assert.equal(bad.data.code, 'unauthorized');
+    assert.ok(!JSON.stringify(bad.data).includes('wrongsecret123'), 'rejected response must not echo the secret');
+    const noTable = await c.ctx.pool.query("SELECT to_regclass('public.b2_credentials') AS t");
+    assert.equal(noTable.rows[0].t, null, 'rejected pair must not create/store credentials');
+
+    // Owner activation: a pasted pair with uppercase key ID + stray '-' is repaired only after a live 200.
+    const brokenApp = APP_KEY.slice(0, 8) + '-' + APP_KEY.slice(8);
+    const act = await R(c.base, 'POST', '/api/b2/credentials', {
+      token: adminToken, json: { key_id: KEY_ID.toUpperCase(), app_key: brokenApp },
+    });
+    assert.equal(act.status, 200, JSON.stringify(act.data));
+    assert.equal(act.data.ok, true);
+    assert.equal(act.data.source, 'db');
+    assert.equal(act.data.stored, true);
+    assert.equal(act.data.applied_candidate, 'lowercase_key_id+strip_app_key');
+    assert.equal(act.data.credentials.key_id.charset_ok, true);
+    assert.equal(act.data.credentials.app_key.charset_ok, true);
+    assert.equal(act.data.native.ok, true);
+    const actText = JSON.stringify(act.data);
+    assert.ok(!actText.includes(KEY_ID) && !actText.includes(APP_KEY) && !actText.includes(adminToken), 'activation response must not echo secrets');
+
+    // Stored payload is encrypted (no plaintext key ID or secret in the DB row).
+    const row = await c.ctx.pool.query('SELECT payload FROM b2_credentials WHERE id=1');
+    assert.equal(row.rowCount, 1);
+    assert.ok(row.rows[0].payload.startsWith('v1.'));
+    assert.ok(!row.rows[0].payload.includes(KEY_ID) && !row.rows[0].payload.includes(APP_KEY), 'DB payload must be encrypted');
+
+    // Diag now reports source db and the S3 upload path signs with the activated pair.
+    const dg1 = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg1.data.credentials.source, 'db');
+    assert.equal(dg1.data.probe.ok, true, JSON.stringify(dg1.data.probe));
+    assert.equal(dg1.data.native_probe.ok, true, JSON.stringify(dg1.data.native_probe));
+    const up = await uploadReady(c.base, u.token);
+    assert.equal(up.fin.data.state, 'ready');
+
+    // Delete reverts to env credentials immediately.
+    const delUser = await R(c.base, 'DELETE', '/api/b2/credentials', { token: u.token });
+    assert.equal(delUser.status, 401);
+    const del = await R(c.base, 'DELETE', '/api/b2/credentials', { token: adminToken });
+    assert.equal(del.status, 200, JSON.stringify(del.data));
+    assert.equal(del.data.source, 'env');
+    const dg2 = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg2.data.credentials.source, 'env');
+    assert.equal(dg2.data.probe.ok, false);
+    assert.equal(dg2.data.native_probe.ok, false);
+  } finally {
+    try { await c.ctx.pool.query('DROP TABLE IF EXISTS b2_credentials'); } catch (e) { /* ignore */ }
+    await closeCtx(c);
+  }
+});
+
+test('16) uppercase key ID is repaired to lowercase only when B2 authorizes it', async () => {
+  const c = await makeCtx({ B2_STORAGE_ENABLED: 'true', B2_KEY_ID: KEY_ID.toUpperCase(), B2_APP_KEY: APP_KEY });
+  try {
+    await resetDb(c.ctx.pool);
+    const u = await reg(c.base, 'case_user');
+    const up = await uploadReady(c.base, u.token);
+    assert.equal(up.fin.data.state, 'ready');
+    const dg = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg.data.credentials.repaired, true);
+    assert.equal(dg.data.credentials.key_id.lowercase_only, true);
+    assert.equal(dg.data.probe.ok, true, JSON.stringify(dg.data.probe));
+    assert.equal(dg.data.native_probe.ok, true, JSON.stringify(dg.data.native_probe));
+    assert.equal(dg.data.native_probe.repair.applied_kind, 'lowercase_key_id');
+    assert.equal(dg.data.native_probe.repair.removed_key_id_chars, 0);
   } finally { await closeCtx(c); }
 });
