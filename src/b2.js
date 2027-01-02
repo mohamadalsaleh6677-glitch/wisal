@@ -34,12 +34,33 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
   const alert2Gb = Math.max(alert1Gb, posNum(env.B2_QUOTA_ALERT_2_GB, 7));
   const hardGb = Math.max(alert2Gb, posNum(env.B2_QUOTA_HARD_LIMIT_GB, 8));
   // B2 key IDs and application keys are alphanumeric only. Pasted values sometimes carry
-  // quotes, line breaks or invisible zero-width characters that B2 rejects as InvalidAccessKeyId.
-  const cleanCred = v => String(v == null ? '' : v).replace(/[\s\u200B-\u200D\u2060\uFEFF"'`]/g, '');
+  // whitespace, quotes or invisible characters (bidi controls, zero-width, soft hyphen, BOM,
+  // C0/C1 controls, format chars) that make B2 reject the pair. Those are always safe to drop;
+  // visible non-alphanumeric characters are NEVER dropped blindly (see the verified repair below).
+  function cleanCred(v) {
+    const raw = String(v == null ? '' : v);
+    const removed = {};
+    let total = 0;
+    const drop = (k) => { removed[k] = (removed[k] || 0) + 1; total++; };
+    let out = '';
+    for (const ch of raw) {
+      if (/\s/u.test(ch)) { drop('whitespace'); continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { drop('quote'); continue; }
+      const cp = ch.codePointAt(0);
+      if (cp === 0x00AD) { drop('soft_hyphen'); continue; }
+      if (cp === 0x200B || cp === 0x200C || cp === 0x200D || cp === 0x2060 || cp === 0xFEFF) { drop('zero_width'); continue; }
+      if ((cp >= 0x200E && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp === 0x061C) { drop('bidi_control'); continue; }
+      if (/\p{Cc}|\p{Cf}/u.test(ch)) { drop('control_or_format'); continue; }
+      out += ch;
+    }
+    return { value: out, removed, removedTotal: total };
+  }
   const rawKeyId = String(env.B2_KEY_ID || '');
   const rawAppKey = String(env.B2_APP_KEY || '');
-  const keyId = cleanCred(rawKeyId);
-  const appKey = cleanCred(rawAppKey);
+  const cleanKeyId = cleanCred(rawKeyId);
+  const cleanAppKey = cleanCred(rawAppKey);
+  const keyId = cleanKeyId.value;
+  const appKey = cleanAppKey.value;
   const cfg = {
     bucket: String(env.B2_BUCKET || '').trim(),
     region: String(env.B2_REGION || 'us-east-005').trim(),
@@ -47,6 +68,7 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
     keyId,
     appKey,
     credentialsNormalized: keyId !== rawKeyId || appKey !== rawAppKey,
+    cleaned: { key_id: cleanKeyId, app_key: cleanAppKey },
     forcePathStyle: flag(env.B2_FORCE_PATH_STYLE),
     putTtl: Math.max(1, Math.floor(posNum(env.B2_PRESIGN_PUT_TTL_SECONDS, 300))),
     getTtl: Math.max(1, Math.floor(posNum(env.B2_PRESIGN_GET_TTL_SECONDS, 120))),
@@ -84,12 +106,42 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
   const httpStatus = e => (e && e.$metadata && e.$metadata.httpStatusCode) || 0;
   const isNotFound = e => httpStatus(e) === 404 || (e && (e.name === 'NotFound' || e.name === 'NoSuchKey'));
   const isOk = e => { const s = httpStatus(e); return s >= 200 && s < 300; };
-  // Safe, non-secret description of a credential value: shape only, never any characters.
-  const credShape = v => ({
-    length: v.length,
-    charset_ok: /^[A-Za-z0-9]+$/.test(v),
-    other_chars: (v.match(/[^A-Za-z0-9]/g) || []).length,
-    kind: /^005/.test(v) ? 'bucket_restricted_005' : (/^004/.test(v) ? 'account_004' : 'other'),
+  // Type label for a disallowed code point (never the character itself).
+  const charType = ch => {
+    const cp = ch.codePointAt(0);
+    if (/\s/u.test(ch) || /\p{Z}/u.test(ch)) return 'whitespace';
+    if (/\p{Cc}|\p{Cf}/u.test(ch)) return 'invisible_control_or_format';
+    if (/\p{M}/u.test(ch)) return 'combining_mark';
+    if (cp < 0x80) return 'ascii_symbol';
+    if (/\p{L}/u.test(ch)) return 'non_ascii_letter';
+    if (/\p{N}/u.test(ch)) return 'non_ascii_digit';
+    return 'non_ascii_other';
+  };
+  // Safe, non-secret description of a credential value: shape + position/type of any stray
+  // character only, never the character or the value itself.
+  const credShape = v => {
+    const chars = Array.from(v);
+    const other = [];
+    let otherCount = 0;
+    for (let i = 0; i < chars.length; i++) {
+      if (!/^[A-Za-z0-9]$/.test(chars[i])) {
+        otherCount++;
+        if (other.length < 20) other.push({ index: i, type: charType(chars[i]) });
+      }
+    }
+    return {
+      length: chars.length,
+      charset_ok: otherCount === 0,
+      other_chars: otherCount,
+      other_details: other,
+      kind: /^005/.test(v) ? 'bucket_restricted_005' : (/^004/.test(v) ? 'account_004' : 'other'),
+    };
+  };
+  const cleanedView = c => ({
+    removed_total: c.removedTotal,
+    removed: c.removed,
+    length_before: Array.from(c.value).length + c.removedTotal,
+    length_after: Array.from(c.value).length,
   });
   const safeErrorCode = e => String((e && (e.Code || e.name || e.code)) || 'Unknown')
     .replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'Unknown';
@@ -119,14 +171,19 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
     }
   }
 
-  // Native B2 API probe (POST b2_authorize_account with HTTP Basic auth). This uses the same
-  // key pair but bypasses S3 endpoints/buckets entirely, so it proves whether B2 itself knows
-  // the key pair. Only the status/code and non-secret key restrictions are returned; the auth
-  // token, account id and key values are discarded and never logged or exposed.
-  async function probeNative() {
+  // Native B2 API call (POST b2_authorize_account with HTTP Basic auth and the JSON body "{}"
+  // that B2 API v3 requires). Uses the key pair only and bypasses S3 endpoints/buckets, so it
+  // proves whether B2 itself knows the key pair. Only status/code and non-secret key
+  // restrictions are returned; auth token, account id and key values are discarded and never
+  // logged or exposed.
+  async function nativeAuthorize(keyIdArg, appKeyArg) {
     if (typeof fetch !== 'function') return { ok: false, http_status: 0, code: 'fetch_unavailable', hint: 'native_auth_unavailable' };
-    const basic = Buffer.from(cfg.keyId + ':' + cfg.appKey, 'utf8').toString('base64');
-    const opts = { method: 'POST', headers: { Authorization: 'Basic ' + basic } };
+    const basic = Buffer.from(keyIdArg + ':' + appKeyArg, 'utf8').toString('base64');
+    const opts = {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + basic, 'Content-Type': 'application/json' },
+      body: '{}',
+    };
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') opts.signal = AbortSignal.timeout(8000);
     try {
       const r = await fetch(cfg.apiUrl + '/b2api/v3/b2_authorize_account', opts);
@@ -150,6 +207,55 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
       const code = String((e && e.name) || 'network_error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'network_error';
       return { ok: false, http_status: 0, code, hint: 'native_auth_unreachable' };
     }
+  }
+  // Safe automatic repair: only if B2's native API rejects the pair as "unauthorized" AND a
+  // visible non-alphanumeric character remains in the key ID/application key, try stripped
+  // candidates (strings must be alphanumeric). A candidate is adopted ONLY when B2 actually
+  // authorizes it; otherwise the original values and failure stay untouched.
+  const stripNonAlnum = v => String(v).replace(/[^A-Za-z0-9]/g, '');
+  const repair = { promise: null, attempted: false, applied: false, removedKeyId: 0, removedAppKey: 0, result: null };
+  function repairOnce() {
+    if (repair.promise) return repair.promise;
+    repair.promise = (async () => {
+      const primary = await nativeAuthorize(cfg.keyId, cfg.appKey);
+      repair.result = primary;
+      if (primary.ok || primary.code !== 'unauthorized') return repair;
+      const k = stripNonAlnum(cfg.keyId);
+      const a = stripNonAlnum(cfg.appKey);
+      const cands = [];
+      if (a !== cfg.appKey) cands.push([cfg.keyId, a, 0, Array.from(cfg.appKey).length - Array.from(a).length]);
+      if (k !== cfg.keyId) cands.push([k, cfg.appKey, Array.from(cfg.keyId).length - Array.from(k).length, 0]);
+      if (k !== cfg.keyId && a !== cfg.appKey) cands.push([k, a, Array.from(cfg.keyId).length - Array.from(k).length, Array.from(cfg.appKey).length - Array.from(a).length]);
+      if (!cands.length) return repair;
+      repair.attempted = true;
+      for (const [kid, akey, rk, ra] of cands) {
+        const r = await nativeAuthorize(kid, akey);
+        if (r.ok) {
+          cfg.keyId = kid;
+          cfg.appKey = akey;
+          cfg.credentialsNormalized = true;
+          s3 = null; // rebuild the S3 client with the repaired pair on next use
+          repair.applied = true;
+          repair.removedKeyId = rk;
+          repair.removedAppKey = ra;
+          repair.result = r;
+          break;
+        }
+      }
+      return repair;
+    })();
+    return repair.promise;
+  }
+  const repairView = () => ({
+    checked: !!repair.result,
+    attempted: repair.attempted,
+    applied: repair.applied,
+    removed_key_id_chars: repair.applied ? repair.removedKeyId : 0,
+    removed_app_key_chars: repair.applied ? repair.removedAppKey : 0,
+  });
+  async function probeNative() {
+    await repairOnce();
+    return { ...repair.result, repair: repairView() };
   }
 
   async function headObject(key) {
@@ -283,26 +389,33 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
   // Safe diagnostics: shape of the stored credentials + a live auth probe. Never returns key values.
   router.get('/diag', noStore, auth, ah(async (req, res) => {
     if (!configured) return res.json({ enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null, native_probe: null });
+    // Repair first so the S3 probe also uses any key pair that B2 actually authorized.
+    await repairOnce();
     const [probe, native_probe] = await Promise.all([probeAuth(), probeNative()]);
     return res.json({
       enabled: true, configured: true, bucket: cfg.bucket, region: cfg.region, endpoint: cfg.endpoint,
       force_path_style: cfg.forcePathStyle,
       credentials: {
         normalized: cfg.credentialsNormalized,
+        repaired: repair.applied,
+        cleaned: { key_id: cleanedView(cfg.cleaned.key_id), app_key: cleanedView(cfg.cleaned.app_key) },
         key_id: credShape(cfg.keyId),
         app_key: credShape(cfg.appKey),
         key_id_equals_app_key: cfg.keyId === cfg.appKey,
       },
       probe,
-        native_probe,
-      });
+      native_probe,
+    });
   }));
 
   // Flag on but B2 credentials/bucket missing: fail closed without touching legacy media.
-  router.use(noStore, (req, res, next) => {
+  router.use(noStore, ah(async (req, res, next) => {
     if (!configured) return res.status(503).json({ error: 'b2_not_configured' });
+    // Only touch the network here when a stray visible character is present; clean alphabetic
+    // credentials skip this entirely.
+    if (!repair.promise && /[^A-Za-z0-9]/.test(cfg.keyId + cfg.appKey)) await repairOnce();
     next();
-  });
+  }));
 
   // 1) Init upload: validate, reserve quota, return presigned PUT.
   router.post('/media', auth, writeLimiter, ah(async (req, res) => {
