@@ -74,6 +74,12 @@ function startStub() {
       requests.push(rec);
       // Native B2 b2_authorize_account (used by /api/b2/diag native_probe): HTTP Basic auth, no bucket.
       if (req.method === 'POST' && u.pathname === '/b2api/v3/b2_authorize_account') {
+        // B2 API v3 requires a JSON object body; an empty body yields 400 bad_request (as live B2 does).
+        const nct = String(req.headers['content-type'] || '').toLowerCase();
+        if (!nct.startsWith('application/json') || !body.toString('utf8').trim().startsWith('{')) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ status: 400, code: 'bad_request', message: 'object should start with brace' }));
+        }
         let user = '', pass = '';
         const a = String(req.headers.authorization || '');
         if (a.startsWith('Basic ')) { const d = Buffer.from(a.slice(6), 'base64').toString('utf8'); const i = d.indexOf(':'); user = d.slice(0, i); pass = d.slice(i + 1); }
@@ -278,6 +284,10 @@ test('3) auth, validation and happy path: pending -> direct PUT -> finalize read
   assert.equal(diag.data.bucket, BUCKET);
   assert.equal(diag.data.region, REGION);
   assert.equal(diag.data.credentials.normalized, false);
+  assert.equal(diag.data.credentials.repaired, false);
+  assert.equal(diag.data.credentials.cleaned.key_id.removed_total, 0);
+  assert.equal(diag.data.credentials.cleaned.app_key.removed_total, 0);
+  assert.equal(diag.data.native_probe.repair.applied, false);
   assert.equal(diag.data.credentials.key_id.length, KEY_ID.length);
   assert.equal(diag.data.credentials.key_id.charset_ok, true);
   assert.equal(diag.data.credentials.app_key.length, APP_KEY.length);
@@ -596,6 +606,8 @@ test('11) diag surfaces the real B2 error code via GET probe for a well-formed u
     assert.equal(dg.data.credentials.key_id.charset_ok, true);
     assert.equal(dg.data.credentials.app_key.charset_ok, false);
     assert.equal(dg.data.credentials.app_key.other_chars, 1);
+    assert.deepEqual(dg.data.credentials.app_key.other_details, [{ index: APP_KEY.length, type: 'ascii_symbol' }]);
+    assert.equal(dg.data.credentials.repaired, false);
     assert.equal(dg.data.probe.ok, false);
     assert.equal(dg.data.probe.http_status, 403);
     assert.equal(dg.data.probe.code, 'InvalidAccessKeyId');
@@ -604,7 +616,92 @@ test('11) diag surfaces the real B2 error code via GET probe for a well-formed u
     assert.equal(dg.data.native_probe.http_status, 401);
     assert.equal(dg.data.native_probe.code, 'unauthorized');
     assert.equal(dg.data.native_probe.hint, 'native_auth_rejected_key_pair');
+    assert.equal(dg.data.native_probe.repair.attempted, true);
+    assert.equal(dg.data.native_probe.repair.applied, false);
     const t = JSON.stringify(dg.data);
-    assert.ok(!t.includes('badkeyid123') && !t.includes(APP_KEY), 'no credential values in diag');
+    assert.ok(!t.includes('badkeyid123') && !t.includes(APP_KEY + '-'), 'no credential values in diag');
+  } finally { await closeCtx(c); }
+});
+
+test('12) invisible Unicode (bidi / soft hyphen / control) is stripped safely; diag reports types only', async () => {
+  const c = await makeCtx({
+    B2_STORAGE_ENABLED: 'true',
+    B2_KEY_ID: KEY_ID.slice(0, 4) + '\u200e' + KEY_ID.slice(4),
+    B2_APP_KEY: '\u200f' + APP_KEY.slice(0, 6) + '\u00ad' + APP_KEY.slice(6) + '\u0007',
+  });
+  try {
+    await resetDb(c.ctx.pool);
+    const u = await reg(c.base, 'unid_user');
+    const dg = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg.status, 200, JSON.stringify(dg.data));
+    assert.equal(dg.data.credentials.normalized, true);
+    assert.equal(dg.data.credentials.repaired, false);
+    assert.equal(dg.data.credentials.key_id.charset_ok, true);
+    assert.equal(dg.data.credentials.app_key.charset_ok, true);
+    assert.equal(dg.data.credentials.key_id.other_chars, 0);
+    assert.equal(dg.data.credentials.app_key.other_chars, 0);
+    assert.deepEqual(dg.data.credentials.key_id.other_details, []);
+    assert.equal(dg.data.credentials.cleaned.key_id.removed.bidi_control, 1);
+    assert.equal(dg.data.credentials.cleaned.key_id.removed_total, 1);
+    assert.equal(dg.data.credentials.cleaned.app_key.removed.bidi_control, 1);
+    assert.equal(dg.data.credentials.cleaned.app_key.removed.soft_hyphen, 1);
+    assert.equal(dg.data.credentials.cleaned.app_key.removed.control_or_format, 1);
+    assert.equal(dg.data.credentials.cleaned.app_key.removed_total, 3);
+    assert.equal(dg.data.probe.ok, true, JSON.stringify(dg.data.probe));
+    assert.equal(dg.data.native_probe.ok, true, JSON.stringify(dg.data.native_probe));
+    assert.equal(dg.data.native_probe.repair.attempted, false);
+    const dgText = JSON.stringify(dg.data);
+    assert.ok(!dgText.includes(KEY_ID) && !dgText.includes(APP_KEY), 'normalized values must never be returned');
+    assert.ok(!dgText.includes('\u200e') && !dgText.includes('\u200f') && !dgText.includes('\u00ad'), 'stray characters must not be echoed');
+    const up = await uploadReady(c.base, u.token);
+    assert.equal(up.fin.data.state, 'ready');
+  } finally { await closeCtx(c); }
+});
+
+test('13) visible stray symbol is auto-repaired only when B2 actually authorizes the alphanumeric candidate', async () => {
+  const brokenKey = APP_KEY.slice(0, 8) + '-' + APP_KEY.slice(8);
+  const c = await makeCtx({ B2_STORAGE_ENABLED: 'true', B2_KEY_ID: KEY_ID, B2_APP_KEY: brokenKey });
+  try {
+    await resetDb(c.ctx.pool);
+    const u = await reg(c.base, 'repair_user');
+    // No diag call first: the normal upload route must repair lazily before signing.
+    const up = await uploadReady(c.base, u.token);
+    assert.equal(up.fin.data.state, 'ready');
+    const dg = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg.status, 200, JSON.stringify(dg.data));
+    assert.equal(dg.data.credentials.repaired, true);
+    assert.equal(dg.data.credentials.normalized, true);
+    assert.equal(dg.data.credentials.app_key.charset_ok, true);
+    assert.equal(dg.data.credentials.app_key.length, APP_KEY.length);
+    assert.equal(dg.data.credentials.app_key.other_chars, 0);
+    assert.equal(dg.data.probe.ok, true, JSON.stringify(dg.data.probe));
+    assert.equal(dg.data.native_probe.ok, true, JSON.stringify(dg.data.native_probe));
+    assert.equal(dg.data.native_probe.repair.attempted, true);
+    assert.equal(dg.data.native_probe.repair.applied, true);
+    assert.equal(dg.data.native_probe.repair.removed_app_key_chars, 1);
+    assert.equal(dg.data.native_probe.repair.removed_key_id_chars, 0);
+    const dgText = JSON.stringify(dg.data);
+    assert.ok(!dgText.includes(KEY_ID) && !dgText.includes(APP_KEY) && !dgText.includes(brokenKey), 'no credential values in diag');
+  } finally { await closeCtx(c); }
+});
+
+test('14) diag reveals only position/type for a visible non-alphanumeric character, never the character', async () => {
+  const brokenKey = APP_KEY.slice(0, 5) + '!' + APP_KEY.slice(5);
+  const c = await makeCtx({ B2_STORAGE_ENABLED: 'true', B2_KEY_ID: 'badkeyid123', B2_APP_KEY: brokenKey });
+  try {
+    await resetDb(c.ctx.pool);
+    const u = await reg(c.base, 'shape_user');
+    const dg = await R(c.base, 'GET', '/api/b2/diag', { token: u.token });
+    assert.equal(dg.status, 200, JSON.stringify(dg.data));
+    // Repair is attempted but rejected (unknown key ID), so the original value stays and is described safely.
+    assert.equal(dg.data.credentials.repaired, false);
+    assert.equal(dg.data.native_probe.repair.attempted, true);
+    assert.equal(dg.data.native_probe.repair.applied, false);
+    assert.equal(dg.data.credentials.app_key.charset_ok, false);
+    assert.equal(dg.data.credentials.app_key.other_chars, 1);
+    assert.deepEqual(dg.data.credentials.app_key.other_details, [{ index: 5, type: 'ascii_symbol' }]);
+    const dgText = JSON.stringify(dg.data);
+    assert.ok(!dgText.includes('!'), 'stray character value must not be echoed');
+    assert.ok(!dgText.includes(APP_KEY), 'credential value must not be echoed');
   } finally { await closeCtx(c); }
 });
