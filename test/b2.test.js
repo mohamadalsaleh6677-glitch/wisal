@@ -72,6 +72,18 @@ function startStub() {
       const u = new URL(req.url, 'http://stub');
       const rec = { method: req.method, path: u.pathname, query: u.search, range: req.headers.range || null, ct: req.headers['content-type'] || null, rejected: null };
       requests.push(rec);
+      // Native B2 b2_authorize_account (used by /api/b2/diag native_probe): HTTP Basic auth, no bucket.
+      if (req.method === 'POST' && u.pathname === '/b2api/v3/b2_authorize_account') {
+        let user = '', pass = '';
+        const a = String(req.headers.authorization || '');
+        if (a.startsWith('Basic ')) { const d = Buffer.from(a.slice(6), 'base64').toString('utf8'); const i = d.indexOf(':'); user = d.slice(0, i); pass = d.slice(i + 1); }
+        if (user === KEY_ID && pass === APP_KEY) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ accountId: 'acct-test', authorizationToken: 'tok-test', allowed: { bucketId: 'bid-test', bucketName: BUCKET, capabilities: ['listFiles', 'readFiles', 'writeFiles'] } }));
+        }
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ status: 401, code: 'unauthorized', message: 'invalid' }));
+      }
       // ListObjectsV2 (used by /api/b2/diag auth probe): GET on the bucket without touching objects.
       if (req.method === 'GET' && (u.pathname === '/' + BUCKET || u.pathname === '/' + BUCKET + '/') && u.searchParams.get('list-type') === '2') {
         const authz = String(req.headers.authorization || '');
@@ -134,7 +146,7 @@ const baseEnv = () => ({
   DATABASE_URL: DB_URL, JWT_SECRET: SECRET, STORAGE_DRIVER: 'db', TRUST_PROXY: '0', NODE_ENV: 'test',
   UPLOAD_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'socia-b2-')),
   RATE_LIMIT_LOGIN: '1000', RATE_LIMIT_REGISTER: '1000', RATE_LIMIT_API: '100000', RATE_LIMIT_WRITE: '100000',
-  B2_BUCKET: BUCKET, B2_REGION: REGION, B2_ENDPOINT: s3Endpoint, B2_FORCE_PATH_STYLE: 'true',
+  B2_BUCKET: BUCKET, B2_REGION: REGION, B2_ENDPOINT: s3Endpoint, B2_API_URL: s3Endpoint, B2_FORCE_PATH_STYLE: 'true',
   B2_KEY_ID: KEY_ID, B2_APP_KEY: APP_KEY, B2_MAX_UPLOAD_MB: '1',
 });
 
@@ -274,8 +286,16 @@ test('3) auth, validation and happy path: pending -> direct PUT -> finalize read
   assert.equal(diag.data.probe.ok, true, JSON.stringify(diag.data.probe));
   assert.equal(diag.data.probe.code, 'OK');
   assert.equal(diag.data.probe.hint, 'ok');
+  assert.equal(diag.data.native_probe.ok, true, JSON.stringify(diag.data.native_probe));
+  assert.equal(diag.data.native_probe.http_status, 200);
+  assert.equal(diag.data.native_probe.code, 'OK');
+  assert.equal(diag.data.native_probe.restricted_to_bucket, true);
+  assert.equal(diag.data.native_probe.bucket_name, BUCKET);
+  assert.equal(diag.data.native_probe.bucket_matches, true);
+  assert.ok(diag.data.native_probe.capabilities.includes('writeFiles'));
   const diagText = JSON.stringify(diag.data);
   assert.ok(!diagText.includes(KEY_ID) && !diagText.includes(APP_KEY), 'diagnostics must not contain credential values');
+  assert.ok(!diagText.includes('tok-test') && !diagText.includes('acct-test'), 'diagnostics must not expose auth token or account id');
   // --- validation ---
   assert.equal((await initUpload(main.base, owner.token, { content_type: 'application/x-msdownload' })).status, 400);
   assert.equal((await initUpload(main.base, owner.token, { sha256: 'abc' })).status, 400);
@@ -580,6 +600,10 @@ test('11) diag surfaces the real B2 error code via GET probe for a well-formed u
     assert.equal(dg.data.probe.http_status, 403);
     assert.equal(dg.data.probe.code, 'InvalidAccessKeyId');
     assert.equal(dg.data.probe.hint, 'key_id_not_known_to_b2');
+    assert.equal(dg.data.native_probe.ok, false);
+    assert.equal(dg.data.native_probe.http_status, 401);
+    assert.equal(dg.data.native_probe.code, 'unauthorized');
+    assert.equal(dg.data.native_probe.hint, 'native_auth_rejected_key_pair');
     const t = JSON.stringify(dg.data);
     assert.ok(!t.includes('badkeyid123') && !t.includes(APP_KEY), 'no credential values in diag');
   } finally { await closeCtx(c); }
