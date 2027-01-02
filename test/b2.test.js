@@ -806,3 +806,106 @@ test('16) uppercase key ID is repaired to lowercase only when B2 authorizes it',
     assert.equal(dg.data.native_probe.repair.removed_key_id_chars, 0);
   } finally { await closeCtx(c); }
 });
+
+test('17) owner-only GET /api/b2/credentials: session gate, safe status before/after activation, no secrets', async () => {
+  const c = await makeCtx({
+    B2_STORAGE_ENABLED: 'true', B2_KEY_ID: 'badkeyid123', B2_APP_KEY: 'wrongsecret123',
+    ADMIN_OWNER_USERNAME: 'owneradmin', ADMIN_OWNER_PASSWORD: 'OwnerAdminPass-2026!',
+  });
+  try {
+    await resetDb(c.ctx.pool);
+    await c.ctx.pool.query('DROP TABLE IF EXISTS b2_credentials');
+    await c.ctx.pool.query("DELETE FROM admin_users WHERE username='staffadmin'");
+    const u = await reg(c.base, 'cred_status_user');
+    const login = await R(c.base, 'POST', '/api/admin/auth/login', { json: { username: 'owneradmin', password: 'OwnerAdminPass-2026!' } });
+    assert.equal(login.status, 200, JSON.stringify(login.data));
+    const ownerToken = login.data.token;
+
+    // A non-owner admin (has settings.view but is not the owner) is rejected with 403 owner_only.
+    const mk = await R(c.base, 'POST', '/api/admin/admins', {
+      token: ownerToken, json: { username: 'staffadmin', password: 'StaffAdminPass-2026!', role: 'admin' },
+    });
+    assert.equal(mk.status, 201, JSON.stringify(mk.data));
+    const staffLogin = await R(c.base, 'POST', '/api/admin/auth/login', { json: { username: 'staffadmin', password: 'StaffAdminPass-2026!' } });
+    assert.equal(staffLogin.status, 200, JSON.stringify(staffLogin.data));
+    const staffToken = staffLogin.data.token;
+
+    const anon = await R(c.base, 'GET', '/api/b2/credentials');
+    assert.equal(anon.status, 401);
+    const userTok = await R(c.base, 'GET', '/api/b2/credentials', { token: u.token });
+    assert.equal(userTok.status, 401, 'regular user token must not reach the owner endpoint');
+    const staffGet = await R(c.base, 'GET', '/api/b2/credentials', { token: staffToken });
+    assert.equal(staffGet.status, 403);
+    assert.equal(staffGet.data.error, 'owner_only');
+    const staffPost = await R(c.base, 'POST', '/api/b2/credentials', { token: staffToken, json: { key_id: KEY_ID, app_key: APP_KEY } });
+    assert.equal(staffPost.status, 403);
+    const staffDel = await R(c.base, 'DELETE', '/api/b2/credentials', { token: staffToken });
+    assert.equal(staffDel.status, 403);
+
+    // Owner before activation: env source, invalid env pair fails both live probes, nothing leaked.
+    const g0 = await R(c.base, 'GET', '/api/b2/credentials', { token: ownerToken, headers: { 'Cache-Control': 'no-store' } });
+    assert.equal(g0.status, 200, JSON.stringify(g0.data));
+    assert.equal(g0.data.ok, true);
+    assert.equal(g0.data.configured, true);
+    assert.equal(g0.data.credentials.source, 'env');
+    assert.equal(g0.data.probe.ok, false);
+    assert.equal(g0.data.native_probe.ok, false);
+    assert.equal(g0.data.bucket, BUCKET);
+    assert.ok(g0.data.service && typeof g0.data.service === 'object');
+    const t0 = JSON.stringify(g0.data);
+    assert.ok(!t0.includes('badkeyid123') && !t0.includes('wrongsecret123') && !t0.includes(ownerToken) && !t0.includes(staffToken), 'status response must not echo credentials or tokens');
+    assert.equal(g0.headers.get('cache-control'), 'no-store');
+
+    // Owner activates a valid pair (with stray '-' in app key, repaired live); GET then reports db + OK.
+    const brokenApp = APP_KEY.slice(0, 8) + '-' + APP_KEY.slice(8);
+    const act = await R(c.base, 'POST', '/api/b2/credentials', { token: ownerToken, json: { key_id: KEY_ID, app_key: brokenApp } });
+    assert.equal(act.status, 200, JSON.stringify(act.data));
+    const g1 = await R(c.base, 'GET', '/api/b2/credentials', { token: ownerToken });
+    assert.equal(g1.status, 200, JSON.stringify(g1.data));
+    assert.equal(g1.data.credentials.source, 'db');
+    assert.equal(g1.data.credentials.key_id.charset_ok, true);
+    assert.equal(g1.data.credentials.app_key.charset_ok, true);
+    assert.equal(g1.data.probe.ok, true, JSON.stringify(g1.data.probe));
+    assert.equal(g1.data.native_probe.ok, true, JSON.stringify(g1.data.native_probe));
+    const t1 = JSON.stringify(g1.data);
+    assert.ok(!t1.includes(KEY_ID) && !t1.includes(APP_KEY) && !t1.includes(ownerToken), 'activated status must not echo secrets');
+
+    // Owner clears the stored key: GET falls back to env.
+    const del = await R(c.base, 'DELETE', '/api/b2/credentials', { token: ownerToken });
+    assert.equal(del.status, 200, JSON.stringify(del.data));
+    const g2 = await R(c.base, 'GET', '/api/b2/credentials', { token: ownerToken });
+    assert.equal(g2.status, 200);
+    assert.equal(g2.data.credentials.source, 'env');
+    assert.equal(g2.data.probe.ok, false);
+  } finally {
+    try { await c.ctx.pool.query('DROP TABLE IF EXISTS b2_credentials'); } catch (e) { /* ignore */ }
+    await closeCtx(c);
+  }
+});
+
+test('18) admin panel ships an owner-only B2 form wired to /api/b2/credentials (static, no secrets)', async () => {
+  const dir = path.join(__dirname, '..', 'public', 'admin');
+  const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(dir, 'admin.js'), 'utf8');
+  const i18n = fs.readFileSync(path.join(dir, 'admin-i18n.js'), 'utf8');
+
+  assert.ok(html.includes('id="sec-b2"'), 'B2 section present');
+  assert.ok(html.includes('id="b2Form"'), 'B2 form present');
+  assert.ok(/<input[^>]*id="b2KeyId"[^>]*type="text"[^>]*dir="ltr"/.test(html), 'Key ID text input');
+  assert.ok(/<input[^>]*id="b2AppKey"[^>]*type="password"[^>]*dir="ltr"/.test(html), 'Application Key password input');
+  assert.ok(html.includes('autocomplete="new-password"'), 'secret input is not autofilled');
+  assert.ok(html.includes('id="b2Activate"') && html.includes('id="b2Refresh"') && html.includes('id="b2Clear"') && html.includes('id="b2Result"'));
+
+  assert.ok(js.includes("id: 'b2', perm: 'settings.view', key: 'navB2', ownerOnly: true"), 'B2 nav item is owner-only');
+  assert.ok(js.includes('function navAllowed(n)') && js.includes("ME.role === 'owner'"), 'nav gating checks owner role');
+  assert.ok(js.includes("fetch('/api/b2' + path"), 'B2 calls use /api/b2 (not /api/admin)');
+  assert.ok(js.includes("b2Api('/credentials', 'POST'"), 'form submits POST /api/b2/credentials');
+  assert.ok(js.includes("b2Api('/credentials', 'DELETE'"), 'clear button calls DELETE /api/b2/credentials');
+  assert.ok(js.includes("$('#b2KeyId').value = ''") && js.includes("$('#b2AppKey').value = ''"), 'fields are cleared after submit');
+  assert.ok(!/localStorage[^;]*b2/i.test(js), 'B2 values are never persisted in localStorage');
+
+  for (const k of ['navB2', 'b2Title', 'b2Guard', 'b2KeyId', 'b2AppKey', 'b2Activate', 'b2Refresh', 'b2Clear', 'b2Rejected', 'b2Activated']) {
+    const n = (i18n.match(new RegExp('\\b' + k + ':', 'g')) || []).length;
+    assert.ok(n >= 2, k + ' must be translated in both Arabic and English');
+  }
+});
