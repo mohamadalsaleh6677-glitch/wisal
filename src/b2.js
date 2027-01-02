@@ -26,7 +26,7 @@ function flag(v) { return /^(1|true|yes|on)$/i.test(String(v == null ? '' : v).t
 function posNum(v, def) { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : def; }
 function parseId(v) { return /^\d{1,15}$/.test(String(v || '')) ? Number(v) : null; }
 
-function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () => {} }) {
+function createB2({ pool, env = process.env, auth, adminAuth, writeLimiter, logEvent = () => {} }) {
   // Master switch: anything other than an explicit truthy value keeps the whole module dark.
   if (!flag(env.B2_STORAGE_ENABLED)) return { enabled: false, configured: false, router: null };
 
@@ -82,7 +82,75 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
     // Native B2 API base (only used by the read-only diagnostics probe; never for media traffic).
     apiUrl: String(env.B2_API_URL || 'https://api.backblazeb2.com').trim().replace(/\/+$/, ''),
   };
-  const configured = !!(cfg.bucket && cfg.region && cfg.endpoint && cfg.keyId && cfg.appKey);
+  let configured = !!(cfg.bucket && cfg.region && cfg.endpoint && cfg.keyId && cfg.appKey);
+  const envCreds = { keyId, appKey, cleaned: cfg.cleaned, normalized: cfg.credentialsNormalized };
+  cfg.credentialsSource = 'env';
+
+  // ---- runtime credential activation (stored AES-256-GCM encrypted in DB; env stays the fallback) ----
+  // Lets the owner activate a freshly copied key pair without editing Render env vars: the pair is
+  // first verified live against B2 native authorize and only stored if B2 accepts it.
+  const credKey = () => {
+    const s = String(env.JWT_SECRET || '');
+    return s ? crypto.createHash('sha256').update('b2-cred-store-v1:' + s).digest() : null;
+  };
+  function encryptCreds(obj) {
+    const k = credKey();
+    if (!k) throw new Error('cred_store_key_missing');
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', k, iv);
+    const ct = Buffer.concat([c.update(JSON.stringify(obj), 'utf8'), c.final()]);
+    return ['v1', iv.toString('base64'), c.getAuthTag().toString('base64'), ct.toString('base64')].join('.');
+  }
+  function decryptCreds(s) {
+    try {
+      const k = credKey();
+      if (!k) return null;
+      const p = String(s || '').split('.');
+      if (p.length !== 4 || p[0] !== 'v1') return null;
+      const d = crypto.createDecipheriv('aes-256-gcm', k, Buffer.from(p[1], 'base64'));
+      d.setAuthTag(Buffer.from(p[2], 'base64'));
+      const out = Buffer.concat([d.update(Buffer.from(p[3], 'base64')), d.final()]).toString('utf8');
+      const v = JSON.parse(out);
+      return v && typeof v.keyId === 'string' && typeof v.appKey === 'string' ? v : null;
+    } catch (e) { return null; }
+  }
+  function applyCreds(kid, akey, source) {
+    cfg.keyId = kid;
+    cfg.appKey = akey;
+    cfg.credentialsSource = source;
+    if (source === 'db') {
+      cfg.cleaned = { key_id: cleanCred(kid), app_key: cleanCred(akey) };
+      cfg.credentialsNormalized = false;
+    } else {
+      cfg.cleaned = envCreds.cleaned;
+      cfg.credentialsNormalized = envCreds.normalized;
+    }
+    configured = !!(cfg.bucket && cfg.region && cfg.endpoint && cfg.keyId && cfg.appKey);
+    s3 = null;
+    resetRepair();
+  }
+  let credsLoad = null;
+  function loadStoredCreds() {
+    if (credsLoad) return credsLoad;
+    credsLoad = (async () => {
+      if (!pool || typeof pool.query !== 'function') return cfg.credentialsSource;
+      try {
+        const r = await pool.query('SELECT payload FROM b2_credentials WHERE id=1');
+        const v = r.rows[0] ? decryptCreds(r.rows[0].payload) : null;
+        if (v) applyCreds(v.keyId, v.appKey, 'db');
+      } catch (e) { /* table missing or unreadable: env fallback */ }
+      return cfg.credentialsSource;
+    })();
+    return credsLoad;
+  }
+  async function ensureCredTable() {
+    if (!pool || typeof pool.query !== 'function') throw new Error('no_db');
+    await pool.query(`CREATE TABLE IF NOT EXISTS b2_credentials(
+      id INT PRIMARY KEY CHECK (id = 1),
+      payload TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+  }
 
   let s3 = null;
   function sdk() {
@@ -135,6 +203,29 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
       other_chars: otherCount,
       other_details: other,
       kind: /^005/.test(v) ? 'bucket_restricted_005' : (/^004/.test(v) ? 'account_004' : 'other'),
+      lowercase_only: v === v.toLowerCase(),
+      pattern_ok: /^00[45][0-9a-z]{22}$/.test(v),
+    };
+  };
+  // Shape of a B2 application key (secret). Documented format: 31 alphanumerics, K004/K005 prefix.
+  // Only booleans/positions are returned, never the value or its prefix characters beyond the kind.
+  const appKeyShape = v => {
+    const chars = Array.from(v);
+    const other = [];
+    let otherCount = 0;
+    for (let i = 0; i < chars.length; i++) {
+      if (!/^[A-Za-z0-9]$/.test(chars[i])) {
+        otherCount++;
+        if (other.length < 20) other.push({ index: i, type: charType(chars[i]) });
+      }
+    }
+    return {
+      length: chars.length,
+      charset_ok: otherCount === 0,
+      other_chars: otherCount,
+      other_details: other,
+      kind: /^K005/.test(v) ? 'K005_bucket' : (/^K004/.test(v) ? 'K004_account' : 'other'),
+      pattern_ok: /^K00[45][A-Za-z0-9]{27}$/.test(v),
     };
   };
   const cleanedView = c => ({
@@ -208,39 +299,68 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
       return { ok: false, http_status: 0, code, hint: 'native_auth_unreachable' };
     }
   }
-  // Safe automatic repair: only if B2's native API rejects the pair as "unauthorized" AND a
-  // visible non-alphanumeric character remains in the key ID/application key, try stripped
-  // candidates (strings must be alphanumeric). A candidate is adopted ONLY when B2 actually
-  // authorizes it; otherwise the original values and failure stay untouched.
+  // Safe automatic repair: only if B2's native API rejects the pair as "unauthorized", try
+  // deterministic candidates (strip non-alphanumerics, lowercase the key ID). A candidate is
+  // adopted ONLY when B2 actually authorizes it; otherwise the original values and failure stay.
   const stripNonAlnum = v => String(v).replace(/[^A-Za-z0-9]/g, '');
-  const repair = { promise: null, attempted: false, applied: false, removedKeyId: 0, removedAppKey: 0, result: null };
+  const repair = {
+    promise: null, attempted: false, applied: false, appliedKind: null, triedKinds: [],
+    removedKeyId: 0, removedAppKey: 0, candidateRemovedKeyId: 0, candidateRemovedAppKey: 0, result: null,
+  };
+  function resetRepair() {
+    repair.promise = null; repair.attempted = false; repair.applied = false; repair.appliedKind = null;
+    repair.triedKinds = []; repair.removedKeyId = 0; repair.removedAppKey = 0;
+    repair.candidateRemovedKeyId = 0; repair.candidateRemovedAppKey = 0; repair.result = null;
+  }
+  function candidatePairs(kid, akey) {
+    const k = stripNonAlnum(kid), a = stripNonAlnum(akey), kl = kid.toLowerCase();
+    const rkLen = Array.from(kid).length, raLen = Array.from(akey).length;
+    const rk = rkLen - Array.from(k).length, ra = raLen - Array.from(a).length;
+    const out = [];
+    const seen = new Set([kid + '\u0000' + akey]);
+    const add = (nk, na, kind, dk, da) => {
+      const key = nk + '\u0000' + na;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ keyId: nk, appKey: na, kind, removedKeyId: dk, removedAppKey: da });
+    };
+    if (kl !== kid) add(kl, akey, 'lowercase_key_id', 0, 0);
+    if (a !== akey) add(kid, a, 'strip_app_key', 0, ra);
+    if (k !== kid) add(k, akey, 'strip_key_id', rk, 0);
+    if (kl !== kid && a !== akey) add(kl, a, 'lowercase_key_id+strip_app_key', 0, ra);
+    if (k !== kid && a !== akey) add(k, a, 'strip_key_id+strip_app_key', rk, ra);
+    return out;
+  }
+  async function findWorkingPair(kid, akey) {
+    const primary = await nativeAuthorize(kid, akey);
+    if (primary.ok || primary.code !== 'unauthorized') return { result: primary, win: null, tried: [] };
+    const cands = candidatePairs(kid, akey);
+    const tried = [];
+    for (const c of cands) {
+      const r = await nativeAuthorize(c.keyId, c.appKey);
+      tried.push(c.kind);
+      if (r.ok) return { result: r, win: c, tried };
+    }
+    return { result: primary, win: null, tried };
+  }
   function repairOnce() {
     if (repair.promise) return repair.promise;
     repair.promise = (async () => {
-      const primary = await nativeAuthorize(cfg.keyId, cfg.appKey);
-      repair.result = primary;
-      if (primary.ok || primary.code !== 'unauthorized') return repair;
-      const k = stripNonAlnum(cfg.keyId);
-      const a = stripNonAlnum(cfg.appKey);
-      const cands = [];
-      if (a !== cfg.appKey) cands.push([cfg.keyId, a, 0, Array.from(cfg.appKey).length - Array.from(a).length]);
-      if (k !== cfg.keyId) cands.push([k, cfg.appKey, Array.from(cfg.keyId).length - Array.from(k).length, 0]);
-      if (k !== cfg.keyId && a !== cfg.appKey) cands.push([k, a, Array.from(cfg.keyId).length - Array.from(k).length, Array.from(cfg.appKey).length - Array.from(a).length]);
-      if (!cands.length) return repair;
-      repair.attempted = true;
-      for (const [kid, akey, rk, ra] of cands) {
-        const r = await nativeAuthorize(kid, akey);
-        if (r.ok) {
-          cfg.keyId = kid;
-          cfg.appKey = akey;
-          cfg.credentialsNormalized = true;
-          s3 = null; // rebuild the S3 client with the repaired pair on next use
-          repair.applied = true;
-          repair.removedKeyId = rk;
-          repair.removedAppKey = ra;
-          repair.result = r;
-          break;
-        }
+      repair.candidateRemovedKeyId = Array.from(cfg.keyId).length - Array.from(stripNonAlnum(cfg.keyId)).length;
+      repair.candidateRemovedAppKey = Array.from(cfg.appKey).length - Array.from(stripNonAlnum(cfg.appKey)).length;
+      const f = await findWorkingPair(cfg.keyId, cfg.appKey);
+      repair.result = f.result;
+      repair.triedKinds = f.tried;
+      repair.attempted = f.tried.length > 0;
+      if (f.win) {
+        cfg.keyId = f.win.keyId;
+        cfg.appKey = f.win.appKey;
+        cfg.credentialsNormalized = true;
+        s3 = null; // rebuild the S3 client with the repaired pair on next use
+        repair.applied = true;
+        repair.appliedKind = f.win.kind;
+        repair.removedKeyId = f.win.removedKeyId;
+        repair.removedAppKey = f.win.removedAppKey;
       }
       return repair;
     })();
@@ -250,8 +370,12 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
     checked: !!repair.result,
     attempted: repair.attempted,
     applied: repair.applied,
+    applied_kind: repair.appliedKind,
+    candidate_kinds_tried: repair.triedKinds,
     removed_key_id_chars: repair.applied ? repair.removedKeyId : 0,
     removed_app_key_chars: repair.applied ? repair.removedAppKey : 0,
+    attempted_removed_key_id_chars: repair.candidateRemovedKeyId,
+    attempted_removed_app_key_chars: repair.candidateRemovedAppKey,
   });
   async function probeNative() {
     await repairOnce();
@@ -365,6 +489,7 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
 
   // Status stays reachable when the flag is on but credentials are not set yet (reports configured:false).
   router.get('/status', noStore, auth, ah(async (req, res) => {
+    await loadStoredCreds();
     if (!configured) return res.json({ enabled: true, configured: false, bucket: null });
     await sweepExpired();
     const u = await usage();
@@ -386,34 +511,101 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
     });
   }));
 
+  const serviceInfo = () => ({
+    render_service_name: env.RENDER_SERVICE_NAME || null,
+    render_service_id: env.RENDER_SERVICE_ID || null,
+    git_commit: String(env.RENDER_GIT_COMMIT || '').slice(0, 12) || null,
+  });
+  const safeCreds = () => ({
+    source: cfg.credentialsSource,
+    normalized: cfg.credentialsNormalized,
+    repaired: repair.applied,
+    cleaned: { key_id: cleanedView(cfg.cleaned.key_id), app_key: cleanedView(cfg.cleaned.app_key) },
+    key_id: credShape(cfg.keyId),
+    app_key: appKeyShape(cfg.appKey),
+    key_id_equals_app_key: cfg.keyId === cfg.appKey,
+  });
+
   // Safe diagnostics: shape of the stored credentials + a live auth probe. Never returns key values.
   router.get('/diag', noStore, auth, ah(async (req, res) => {
-    if (!configured) return res.json({ enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null, native_probe: null });
+    await loadStoredCreds();
+    if (!configured) return res.json({ enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null, native_probe: null, service: serviceInfo() });
     // Repair first so the S3 probe also uses any key pair that B2 actually authorized.
     await repairOnce();
     const [probe, native_probe] = await Promise.all([probeAuth(), probeNative()]);
     return res.json({
       enabled: true, configured: true, bucket: cfg.bucket, region: cfg.region, endpoint: cfg.endpoint,
       force_path_style: cfg.forcePathStyle,
-      credentials: {
-        normalized: cfg.credentialsNormalized,
-        repaired: repair.applied,
-        cleaned: { key_id: cleanedView(cfg.cleaned.key_id), app_key: cleanedView(cfg.cleaned.app_key) },
-        key_id: credShape(cfg.keyId),
-        app_key: credShape(cfg.appKey),
-        key_id_equals_app_key: cfg.keyId === cfg.appKey,
-      },
+      service: serviceInfo(),
+      credentials: safeCreds(),
       probe,
       native_probe,
     });
   }));
 
+  // ---- owner-only credential activation: verifies the pair live with B2, then stores it
+  // encrypted in the DB (never echoed back). Avoids editing Render env vars for key rotation.
+  router.post('/credentials', noStore, (req, res, next) => {
+    if (typeof adminAuth !== 'function') return res.status(503).json({ error: 'admin_auth_unavailable' });
+    return adminAuth(req, res, next);
+  }, ah(async (req, res) => {
+    if (!req.admin || req.admin.role !== 'owner') return res.status(403).json({ error: 'owner_only' });
+    const b = req.body || {};
+    const ck = cleanCred(b.key_id);
+    const ca = cleanCred(b.app_key);
+    if (!ck.value || !ca.value) return res.status(400).json({ error: 'invalid_shape', key_id: credShape(ck.value), app_key: appKeyShape(ca.value) });
+    const f = await findWorkingPair(ck.value, ca.value);
+    if (!f.result.ok) {
+      return res.status(400).json({
+        error: 'b2_rejected',
+        http_status: f.result.http_status, code: f.result.code,
+        candidate_kinds_tried: f.tried,
+        key_id: credShape(ck.value), app_key: appKeyShape(ca.value),
+        cleaned: { key_id: cleanedView(ck), app_key: cleanedView(ca) },
+      });
+    }
+    const winK = f.win ? f.win.keyId : ck.value;
+    const winA = f.win ? f.win.appKey : ca.value;
+    try {
+      await ensureCredTable();
+      await pool.query(
+        `INSERT INTO b2_credentials(id, payload, updated_at) VALUES(1, $1, now())
+         ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload, updated_at=now()`, [encryptCreds({ keyId: winK, appKey: winA })]);
+    } catch (e) {
+      return res.status(500).json({ error: 'cred_store_failed' });
+    }
+    applyCreds(winK, winA, 'db');
+    credsLoad = Promise.resolve('db');
+    repair.result = f.result; // the live 200 from B2 for this exact pair
+    logEvent('info', 'b2_credentials_activated', { admin_id: req.admin.id });
+    return res.json({
+      ok: true, source: 'db', stored: true,
+      applied_candidate: f.win ? f.win.kind : null,
+      candidate_kinds_tried: f.tried,
+      credentials: safeCreds(),
+      native: { ok: f.result.ok, http_status: f.result.http_status, code: f.result.code, restricted_to_bucket: f.result.restricted_to_bucket, bucket_name: f.result.bucket_name, bucket_matches: f.result.bucket_matches, capabilities: f.result.capabilities },
+    });
+  }));
+
+  router.delete('/credentials', noStore, (req, res, next) => {
+    if (typeof adminAuth !== 'function') return res.status(503).json({ error: 'admin_auth_unavailable' });
+    return adminAuth(req, res, next);
+  }, ah(async (req, res) => {
+    if (!req.admin || req.admin.role !== 'owner') return res.status(403).json({ error: 'owner_only' });
+    try { await pool.query('DELETE FROM b2_credentials WHERE id=1'); } catch (e) { /* table may not exist yet */ }
+    applyCreds(envCreds.keyId, envCreds.appKey, 'env');
+    credsLoad = Promise.resolve('env');
+    logEvent('info', 'b2_credentials_cleared', { admin_id: req.admin.id });
+    return res.json({ ok: true, source: 'env', configured });
+  }));
+
   // Flag on but B2 credentials/bucket missing: fail closed without touching legacy media.
   router.use(noStore, ah(async (req, res, next) => {
+    await loadStoredCreds();
     if (!configured) return res.status(503).json({ error: 'b2_not_configured' });
     // Only touch the network here when a stray visible character is present; clean alphabetic
     // credentials skip this entirely.
-    if (!repair.promise && /[^A-Za-z0-9]/.test(cfg.keyId + cfg.appKey)) await repairOnce();
+    if (!repair.promise && (/[^A-Za-z0-9]/.test(cfg.keyId + cfg.appKey) || cfg.keyId !== cfg.keyId.toLowerCase())) await repairOnce();
     next();
   }));
 

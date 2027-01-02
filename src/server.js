@@ -1727,7 +1727,7 @@ ${image ? `<img src="${esc(image)}" alt="" style="display:block;width:100%;borde
   // ---- Backblaze B2 direct media (Staging rollout; dark unless B2_STORAGE_ENABLED=true) ----
   // Mounted in front of the JSON 404 only when the flag is on. When it is off, /api/b2/* does not exist
   // and /media/:file + media_files keep working exactly as before (safe rollback).
-  const b2 = createB2({ pool, env, auth, writeLimiter, logEvent });
+  const b2 = createB2({ pool, env, auth, adminAuth: admin.adminAuth, writeLimiter, logEvent });
   if (b2.enabled) app.use('/api/b2', b2.router);
 
   // ---- 404 ----
