@@ -274,6 +274,35 @@
         </div>
       </section>
 
+      <!-- Backblaze B2 (owner only) -->
+      <section class="sec" id="sec-b2">
+        <div class="banner" data-i18n="b2Guard">للمالك فقط: يُتحقق من الزوج لدى Backblaze B2 أولًا، ولا يُحفظ إلا بعد نجاحه. لن تظهر القيم مرة أخرى.</div>
+        <div class="card" style="margin-top:12px">
+          <h3 data-i18n="b2Title">مفتاح Backblaze B2</h3>
+          <p class="sub" data-i18n="b2Sub">ألصق Key ID وApplication Key من نفس صف المفتاح في لوحة B2 ثم اضغط تفعيل.</p>
+          <form id="b2Form" autocomplete="off">
+            <div class="field">
+              <label for="b2KeyId" data-i18n="b2KeyId">Key ID</label>
+              <input class="inp" id="b2KeyId" name="b2_key_id" type="text" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="005..." data-i18n-ph="b2KeyIdPh">
+            </div>
+            <div class="field">
+              <label for="b2AppKey" data-i18n="b2AppKey">Application Key</label>
+              <input class="inp" id="b2AppKey" name="b2_app_key" type="password" dir="ltr" autocomplete="new-password" spellcheck="false" maxlength="200" placeholder="K004..." data-i18n-ph="b2AppKeyPh">
+            </div>
+            <div class="row">
+              <button class="btn primary sm" id="b2Activate" type="submit" data-i18n="b2Activate">تفعيل</button>
+              <button class="btn ghost sm" id="b2Refresh" type="button" data-i18n="b2Refresh">تحديث الحالة</button>
+              <button class="btn danger sm" id="b2Clear" type="button" data-i18n="b2Clear">مسح المخزّن والرجوع إلى env</button>
+            </div>
+          </form>
+        </div>
+        <div class="card" style="margin-top:12px">
+          <h3 data-i18n="b2ResultTitle">حالة الاتصال</h3>
+          <p class="sub" data-i18n="b2ResultSub">تفاصيل آمنة فقط: الطول والنمط ونتيجة الفحص الحيّ — دون أي قيمة سر.</p>
+          <div id="b2Result" class="list"></div>
+        </div>
+      </section>
+
       <!-- Audit -->
       <section class="sec" id="sec-audit">
         <div class="toolbar">

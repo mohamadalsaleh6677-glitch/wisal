@@ -95,7 +95,7 @@
     renderNav(); go(can('dashboard.view') ? 'dashboard' : firstAllowed());
   }
   function refreshWho() { $('#adRole').textContent = t('role_' + ME.role) + (ME.totp_enabled ? ' · 2FA ✓' : ''); }
-  function firstAllowed() { var n = NAV.filter(function (x) { return can(x.perm); })[0]; return n ? n.id : 'dashboard'; }
+  function firstAllowed() { var n = NAV.filter(navAllowed)[0]; return n ? n.id : 'dashboard'; }
   function doLogout(silent) {
     if (token) fetch('/api/admin/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token } }).catch(function () {});
     token = null; ME = null; try { sessionStorage.removeItem('socia_admin_token'); } catch (e) {}
@@ -118,23 +118,25 @@
 ,
     system: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2-7 4 14 2-7h6"/></svg>'
     ,moderation: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><path d="M9 11l2 2 4-4"/></svg>'
+    ,b2: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 01-.6-7.95A5.5 5.5 0 0117.2 9 4.5 4.5 0 0117 18H7z"/><path d="M12 12v5M9.8 14.2L12 12l2.2 2.2"/></svg>'
   };
   var NAV = [
     { id: 'dashboard', perm: 'dashboard.view', key: 'navDashboard' }, { id: 'system', perm: 'dashboard.view', key: 'navSystem' }, { id: 'users', perm: 'users.view', key: 'navUsers' },
     { id: 'content', perm: 'content.view', key: 'navContent' }, { id: 'moderation', perm: 'content.view', key: 'navModeration' }, { id: 'reports', perm: 'reports.view', key: 'navReports' },
     { id: 'communities', perm: 'communities.view', key: 'navCommunities' }, { id: 'admins', perm: 'admins.view', key: 'navAdmins' },
-    { id: 'settings', perm: 'settings.view', key: 'navSettings' }, { id: 'audit', perm: 'audit.view', key: 'navAudit' },
+    { id: 'settings', perm: 'settings.view', key: 'navSettings' }, { id: 'b2', perm: 'settings.view', key: 'navB2', ownerOnly: true }, { id: 'audit', perm: 'audit.view', key: 'navAudit' },
     { id: 'economy', perm: 'economy.view', key: 'navEconomy', gold: true }
   ];
+  function navAllowed(n) { return !!n && can(n.perm) && (!n.ownerOnly || (ME && ME.role === 'owner')); }
   function renderNav() {
-    $('#nav').innerHTML = NAV.filter(function (n) { return can(n.perm); }).map(function (n) {
+    $('#nav').innerHTML = NAV.filter(navAllowed).map(function (n) {
       return '<button class="navbtn' + (cur === n.id ? ' on' : '') + '" type="button" data-sec="' + n.id + '">' + ICO[n.id] + '<span' + (n.gold ? ' class="gold"' : '') + '>' + esc(t(n.key)) + '</span></button>';
     }).join('');
   }
   function renderSectionTitle() { var n = NAV.filter(function (x) { return x.id === cur; })[0]; $('#secTitle').textContent = n ? t(n.key) : 'SOCIA ADMIN'; }
   function go(sec) {
     var def = NAV.filter(function (x) { return x.id === sec; })[0];
-    if (!def || !can(def.perm)) sec = firstAllowed();
+    if (!def || !navAllowed(def)) sec = firstAllowed();
     cur = sec; renderNav(); renderSectionTitle();
     if (sec !== 'system' && sysTimer) { clearInterval(sysTimer); sysTimer = null; }
     $$('.sec').forEach(function (s) { s.classList.toggle('on', s.id === 'sec-' + sec); });
@@ -176,6 +178,7 @@
     else if (sec === 'communities') loadCommunities();
     else if (sec === 'admins') loadAdmins();
     else if (sec === 'settings') loadSettings();
+    else if (sec === 'b2') loadB2();
     else if (sec === 'audit') loadAudit(true);
     else if (sec === 'economy') loadEconomy();
   }
@@ -849,6 +852,107 @@
     if (rc) { api('/system-health/reset-circuit', 'POST', { action: rc.getAttribute('data-resetcircuit') }).then(function () { toast(t('saved')); loadSystem(); }).catch(apiErr); }
   });
   var sysRefreshBtn = $('#sysRefresh'); if (sysRefreshBtn) sysRefreshBtn.addEventListener('click', function () { api('/system-health/monitor', 'POST', {}).catch(function () {}).then(loadSystem); });
+
+  /* ---------------- Backblaze B2 (owner only) ---------------- */
+  function b2Api(path, method, body) {
+    var headers = {};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    var opts = { method: method || 'GET', headers: headers, cache: 'no-store' };
+    if (body !== undefined && body !== null) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+    return fetch('/api/b2' + path, opts).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        if (r.status === 401) doLogout(true);
+        if (!r.ok) { var e = new Error((d && d.error) || ('http_' + r.status)); e.status = r.status; e.code = d && d.error; e.data = d; throw e; }
+        return d;
+      });
+    });
+  }
+  function b2Shape(s) {
+    if (!s) return '—';
+    var p = ['len=' + s.length];
+    if (s.kind) p.push('kind=' + s.kind);
+    p.push('pattern_ok=' + (s.pattern_ok ? 'true' : 'false'));
+    if (typeof s.lowercase_only === 'boolean') p.push('lowercase_only=' + (s.lowercase_only ? 'true' : 'false'));
+    p.push('charset_ok=' + (s.charset_ok ? 'true' : 'false'));
+    if (s.other_chars) p.push('other_chars=' + s.other_chars);
+    if (s.other_details && s.other_details.length) p.push('other_details=' + JSON.stringify(s.other_details));
+    return p.join(' · ');
+  }
+  function b2Row(label, value, cls) {
+    return '<div class="item"><div class="grow"><div class="t"><span class="pill ' + (cls || '') + '">' + esc(label) + '</span></div>' +
+      '<div class="m" dir="ltr" style="text-align:start;word-break:break-word">' + esc(value == null || value === '' ? '—' : value) + '</div></div></div>';
+  }
+  function renderB2(d) {
+    var box = $('#b2Result'); if (!box) return;
+    if (!d) { empty(box); return; }
+    var h = [];
+    h.push('<div class="item"><div class="grow"><div class="t">' +
+      (d.configured ? '<span class="pill ok">' + esc(t('b2Configured')) + '</span>' : '<span class="pill err">' + esc(t('b2NotConfigured')) + '</span>') +
+      (d.credentials && d.credentials.source ? ' <span class="pill vio">' + esc(t('b2Source')) + ': ' + esc(d.credentials.source === 'db' ? t('b2SourceDb') : t('b2SourceEnv')) + '</span>' : '') +
+      '</div></div></div>');
+    if (d.service) {
+      var svc = [d.service.render_service_name || '—', d.service.render_service_id || '', d.service.git_commit || ''].filter(Boolean).join(' · ');
+      h.push(b2Row(t('b2Service'), svc));
+    }
+    if (d.configured && d.credentials) {
+      var c = d.credentials, p = d.probe || {}, n = d.native_probe || {}, rp = n.repair || {};
+      h.push(b2Row(t('b2S3Probe'), (p.ok ? 'OK' : 'FAIL') + ' · HTTP ' + (p.http_status != null ? p.http_status : '—') + ' · ' + (p.code || '—') +
+        (d.bucket ? ' · bucket=' + d.bucket : '') + (d.region ? ' · ' + d.region : ''), p.ok ? 'ok' : 'err'));
+      h.push(b2Row(t('b2NativeProbe'), (n.ok ? 'OK' : 'FAIL') + ' · HTTP ' + (n.http_status != null ? n.http_status : '—') + ' · ' + (n.code || '—') +
+        (n.bucket_matches !== null && n.bucket_matches !== undefined ? ' · ' + t('b2BucketMatch') + '=' + (n.bucket_matches ? 'true' : 'false') : ''), n.ok ? 'ok' : 'err'));
+      h.push(b2Row(t('b2Repair'), (c.repaired || rp.applied ? t('b2RepairYes') : t('b2RepairNo')) + (rp.applied_kind ? ' · kind=' + rp.applied_kind : ''), (c.repaired || rp.applied) ? 'warn' : ''));
+      h.push(b2Row(t('b2KeyIdShape'), b2Shape(c.key_id), c.key_id && c.key_id.pattern_ok ? 'ok' : 'warn'));
+      h.push(b2Row(t('b2AppKeyShape'), b2Shape(c.app_key), c.app_key && c.app_key.pattern_ok ? 'ok' : 'warn'));
+      if (c.key_id_equals_app_key) h.push('<div class="banner err">' + esc(t('b2EqualWarn')) + '</div>');
+    }
+    box.innerHTML = h.join('');
+  }
+  function renderB2Error(err) {
+    var box = $('#b2Result'); if (!box) return;
+    var d = (err && err.data) || {};
+    var isRejected = d.error === 'b2_rejected';
+    var h = ['<div class="banner err">' + esc(isRejected ? t('b2Rejected') : t('errGeneric')) + ' · <span dir="ltr">' +
+      esc(String(d.code || d.error || (err && err.code) || 'error')) + '</span>' + (d.http_status ? ' · HTTP ' + esc(String(d.http_status)) : '') + '</div>'];
+    if (d.key_id) h.push(b2Row(t('b2KeyIdShape'), b2Shape(d.key_id), 'warn'));
+    if (d.app_key) h.push(b2Row(t('b2AppKeyShape'), b2Shape(d.app_key), 'warn'));
+    if (d.candidate_kinds_tried && d.candidate_kinds_tried.length) h.push(b2Row(t('b2Candidates'), JSON.stringify(d.candidate_kinds_tried)));
+    box.innerHTML = h.join('');
+  }
+  function loadB2() {
+    if (!ME || ME.role !== 'owner') return;
+    var box = $('#b2Result'); if (!box) return;
+    loading(box);
+    b2Api('/credentials').then(function (d) { renderB2(d); }).catch(function (e) {
+      if (e && e.status === 401) return;
+      box.innerHTML = '<div class="banner err">' + esc(t('b2LoadFail')) + (e && (e.code || e.status) ? ' · <span dir="ltr">' + esc(String(e.code || e.status)) + '</span>' : '') + '</div>';
+    });
+  }
+  var b2Form = $('#b2Form');
+  if (b2Form) b2Form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var keyId = $('#b2KeyId').value.trim(), appKey = $('#b2AppKey').value.trim();
+    if (!keyId || !appKey) { toast(t('b2EmptyFields'), true); return; }
+    var btn = $('#b2Activate'); btn.disabled = true;
+    b2Api('/credentials', 'POST', { key_id: keyId, app_key: appKey }).then(function () {
+      $('#b2KeyId').value = ''; $('#b2AppKey').value = '';
+      toast(t('b2Activated')); loadB2();
+    }).catch(function (err) {
+      $('#b2AppKey').value = '';
+      if (err && err.status === 401) return;
+      renderB2Error(err); toast(t('b2Rejected'), true);
+    }).then(function () { btn.disabled = false; });
+  });
+  var b2RefreshBtn = $('#b2Refresh'); if (b2RefreshBtn) b2RefreshBtn.addEventListener('click', loadB2);
+  var b2ClearBtn = $('#b2Clear');
+  if (b2ClearBtn) b2ClearBtn.addEventListener('click', function () {
+    askConfirm({ title: t('b2ClearTitle'), text: t('b2ClearText'), ok: t('b2ClearOk') }).then(function (r) {
+      if (!r) return;
+      b2Api('/credentials', 'DELETE').then(function () {
+        $('#b2KeyId').value = ''; $('#b2AppKey').value = '';
+        toast(t('b2Cleared')); loadB2();
+      }).catch(function (e) { if (!e || e.status !== 401) toast(t('errGeneric'), true); });
+    });
+  });
 
   /* ---------------- boot ---------------- */
   applyLang();
