@@ -57,6 +57,8 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
     hardLimitBytes: Math.floor(hardGb * GB),
     allowedOrigins: String(env.B2_ALLOWED_ORIGINS || 'https://socia-staging-api.onrender.com')
       .split(',').map(s => s.trim()).filter(Boolean),
+    // Native B2 API base (only used by the read-only diagnostics probe; never for media traffic).
+    apiUrl: String(env.B2_API_URL || 'https://api.backblazeb2.com').trim().replace(/\/+$/, ''),
   };
   const configured = !!(cfg.bucket && cfg.region && cfg.endpoint && cfg.keyId && cfg.appKey);
 
@@ -114,6 +116,39 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
       const st = httpStatus(e);
       const code = safeErrorCode(e);
       return { ok: false, http_status: st, code, hint: probeHint(code) };
+    }
+  }
+
+  // Native B2 API probe (POST b2_authorize_account with HTTP Basic auth). This uses the same
+  // key pair but bypasses S3 endpoints/buckets entirely, so it proves whether B2 itself knows
+  // the key pair. Only the status/code and non-secret key restrictions are returned; the auth
+  // token, account id and key values are discarded and never logged or exposed.
+  async function probeNative() {
+    if (typeof fetch !== 'function') return { ok: false, http_status: 0, code: 'fetch_unavailable', hint: 'native_auth_unavailable' };
+    const basic = Buffer.from(cfg.keyId + ':' + cfg.appKey, 'utf8').toString('base64');
+    const opts = { method: 'POST', headers: { Authorization: 'Basic ' + basic } };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') opts.signal = AbortSignal.timeout(8000);
+    try {
+      const r = await fetch(cfg.apiUrl + '/b2api/v3/b2_authorize_account', opts);
+      let j = null;
+      try { j = await r.json(); } catch (e) { j = null; }
+      if (r.ok) {
+        const a = (j && j.allowed) || {};
+        const caps = Array.isArray(a.capabilities) ? a.capabilities.filter(x => typeof x === 'string').slice(0, 20) : [];
+        return {
+          ok: true, http_status: r.status, code: 'OK', hint: 'ok',
+          restricted_to_bucket: !!(a.bucketId || a.bucketName),
+          bucket_name: typeof a.bucketName === 'string' ? a.bucketName : null,
+          bucket_matches: typeof a.bucketName === 'string' ? a.bucketName === cfg.bucket : null,
+          capabilities: caps,
+        };
+      }
+      const code = String((j && j.code) || ('http_' + r.status)).replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'unknown';
+      const hint = code === 'unauthorized' ? 'native_auth_rejected_key_pair' : 'native_auth_other_error';
+      return { ok: false, http_status: r.status, code, hint };
+    } catch (e) {
+      const code = String((e && e.name) || 'network_error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'network_error';
+      return { ok: false, http_status: 0, code, hint: 'native_auth_unreachable' };
     }
   }
 
@@ -247,8 +282,8 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
 
   // Safe diagnostics: shape of the stored credentials + a live auth probe. Never returns key values.
   router.get('/diag', noStore, auth, ah(async (req, res) => {
-    if (!configured) return res.json({ enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null });
-    const probe = await probeAuth();
+    if (!configured) return res.json({ enabled: true, configured: false, bucket: null, region: null, credentials: null, probe: null, native_probe: null });
+    const [probe, native_probe] = await Promise.all([probeAuth(), probeNative()]);
     return res.json({
       enabled: true, configured: true, bucket: cfg.bucket, region: cfg.region, endpoint: cfg.endpoint,
       force_path_style: cfg.forcePathStyle,
@@ -259,7 +294,8 @@ function createB2({ pool, env = process.env, auth, writeLimiter, logEvent = () =
         key_id_equals_app_key: cfg.keyId === cfg.appKey,
       },
       probe,
-    });
+        native_probe,
+      });
   }));
 
   // Flag on but B2 credentials/bucket missing: fail closed without touching legacy media.
